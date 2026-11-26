@@ -1,0 +1,1402 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SIAC Autoevaluación — Universidad Cooperativa de Colombia</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --fundadores: #002642;
+      --diversidad: #00acc9;
+      --solidario: #80ba27;
+      --libertad: #cad400;
+      --equidad: #5f5e5e;
+      --text: #163347;
+      --paper: #fff;
+      --surface: #f2f6f7;
+      --line: #b4c5cc;
+      --focus: #006a80;
+      --error: #861d2b;
+      --error-bg: #fff1f2;
+      --display: "Trebuchet MS", "Segoe UI", sans-serif;
+      --body: Calibri, "Segoe UI", sans-serif;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { max-width: 100%; }
+    body { margin: 0; font: 1.0625rem/1.5 var(--body); background: var(--surface); color: var(--text); }
+    h1, h2, h3, h4 { margin: 0; color: var(--fundadores); font-family: var(--display); line-height: 1.15; overflow-wrap: anywhere; }
+    h1 { font-size: clamp(1.85rem, 4.5vw, 3rem); letter-spacing: -.03em; }
+    h2 { font-size: clamp(1.25rem, 2.4vw, 1.65rem); }
+    h3 { font-size: 1.18rem; }
+    h4 { font-size: 1.04rem; }
+    p { margin: 0; overflow-wrap: anywhere; }
+    :focus-visible { outline: .18rem solid var(--focus); outline-offset: .15rem; }
+    .shell { width: min(100% - 2rem, 75rem); margin-inline: auto; }
+    .skip { position: absolute; z-index: 2; top: .5rem; left: .5rem; padding: .65rem 1rem; background: var(--paper); color: var(--fundadores); }
+    .skip:not(:focus) { clip-path: inset(50%); }
+    .masthead { background: var(--fundadores); color: var(--paper); border-bottom: .34rem solid var(--diversidad); }
+    .masthead-content { display: grid; grid-template-columns: minmax(0, 1fr) minmax(12rem, 20rem); gap: 1.5rem; align-items: end; padding-block: 2rem; }
+    .masthead h1 { color: inherit; margin-block: .35rem .4rem; }
+    .masthead :focus-visible { outline-color: var(--libertad); }
+    .eyebrow { font-size: .82rem; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
+    .mast-label { color: var(--libertad); }
+    .session { min-width: 0; border-inline-start: .2rem solid var(--solidario); padding-inline-start: 1rem; }
+    .session-meta { font-size: .92rem; color: #dce8ee; margin-top: .2rem; }
+    .session-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .6rem; }
+    .session button { margin-top: 0; background: transparent; border-color: var(--libertad); color: var(--paper); padding: .35rem .75rem; min-height: 2.3rem; }
+    .session button:hover:not(:disabled) { background: rgba(255, 255, 255, .12); }
+    .notify-bell { display: inline-flex; align-items: center; gap: .4rem; }
+    .notify-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 1.35rem; padding: .05rem .38rem; border-radius: 999px; background: var(--libertad); color: var(--fundadores); font-size: .8rem; font-weight: 700; line-height: 1.2; }
+    .notify-drawer { border-top: .28rem solid var(--diversidad); margin-top: .5rem; }
+    .notify-list { display: grid; gap: .55rem; margin-top: .75rem; max-height: 22rem; overflow-y: auto; }
+    .notify-item { padding: .65rem .85rem; border: 1px solid var(--line); background: var(--surface); display: grid; gap: .35rem; }
+    .notify-item[data-read="false"] { background: var(--paper); border-inline-start: .28rem solid var(--diversidad); }
+    .toast-region { position: fixed; right: 1rem; bottom: 1rem; z-index: 40; display: grid; gap: .5rem; width: min(26rem, calc(100vw - 2rem)); pointer-events: none; }
+    .toast { pointer-events: auto; padding: .75rem .9rem; border: 1px solid var(--line); border-inline-start: .3rem solid var(--diversidad); background: var(--paper); box-shadow: 0 .35rem 1rem rgba(0, 38, 66, .16); display: grid; gap: .45rem; }
+    .toast-success { border-inline-start-color: var(--solidario); }
+    .toast-error { border-inline-start-color: var(--error); background: var(--error-bg); color: var(--error); }
+    .toast-head { display: flex; justify-content: space-between; align-items: start; gap: .5rem; }
+    .toast-close { min-height: 1.8rem; padding: .1rem .5rem; font-size: .95rem; }
+    dialog.confirm-dialog { width: min(34rem, calc(100vw - 2rem)); border: 1px solid var(--line); border-top: .34rem solid var(--fundadores); padding: 1.25rem; background: var(--paper); color: var(--text); border-radius: .3rem; }
+    dialog.program-dialog { width: min(44rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; }
+    dialog.confirm-dialog::backdrop { background: rgba(0, 38, 66, .45); }
+    .progress-track { width: 100%; height: .55rem; background: var(--surface); border: 1px solid var(--line); border-radius: .2rem; overflow: hidden; margin-top: .3rem; }
+    .progress-fill { height: 100%; background: var(--solidario); }
+    .factor-progress-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: .75rem; margin-top: .85rem; }
+    .factor-card { padding: .75rem .9rem; border: 1px solid var(--line); background: var(--surface); min-width: 0; }
+    .alert-column { min-width: 0; }
+    .badge-alta { background: #fff1f2; color: #861d2b; border-color: #e49da6; }
+    .badge-media { background: #fff4d6; color: #664200; border-color: #e0b95b; }
+    .badge-baja { background: #eef3f5; color: #314858; border-color: #b4c5cc; }
+    .intro-line { padding-top: .85rem; }
+    .tag { display: inline-block; font-size: .92rem; font-weight: 700; border-inline-start: .25rem solid var(--solidario); padding: .25rem .7rem; background: var(--paper); }
+    .notice { margin-block: .6rem 1rem; padding: .65rem .9rem; border-inline-start: .25rem solid var(--diversidad); background: var(--paper); }
+    .notice:empty { display: none; }
+    .notice.error { border-color: var(--error); color: var(--error); background: var(--error-bg); }
+    .notice.warn { border-color: #b46900; background: #fff9e6; color: #5c3700; }
+    .quick-actions-grid { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+    .quick-actions-grid button { min-height: 2.35rem; padding: .35rem .8rem; font-size: .94rem; }
+    .setup-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr); gap: 1rem; }
+    .panel { margin-block-end: 1rem; padding: clamp(.9rem, 3vw, 1.5rem); border: 1px solid var(--line); background: var(--paper); min-width: 0; }
+    .step-label { color: var(--focus); margin-bottom: .25rem; }
+    .muted { color: var(--equidad); }
+    form { margin-block-start: .8rem; }
+    label { display: block; font-weight: 700; margin-block: .6rem .22rem; }
+    input, select, textarea, button { font: inherit; }
+    input, select, textarea {
+      display: block; width: 100%; min-width: 0; min-height: 2.75rem; padding: .4rem .65rem;
+      color: var(--text); border: 1px solid var(--equidad); border-radius: .2rem; background: var(--paper);
+    }
+    textarea { resize: vertical; }
+    textarea[readonly] { background: var(--surface); }
+    button { min-height: 2.75rem; max-width: 100%; border-radius: .2rem; border: 1px solid var(--fundadores); padding: .48rem .85rem; background: var(--fundadores); color: var(--paper); font-weight: 700; cursor: pointer; }
+    button:hover:not(:disabled) { background: var(--focus); }
+    button.secondary { background: var(--paper); color: var(--fundadores); }
+    button.secondary:hover:not(:disabled) { background: var(--surface); }
+    button.accent { background: var(--solidario); border-color: #5b8718; color: #0e2405; }
+    button.accent:hover:not(:disabled) { background: #71a621; }
+    button.danger { background: var(--error); border-color: var(--error); color: var(--paper); }
+    button:disabled { opacity: .62; cursor: not-allowed; }
+    form button, .draft-space button { margin-block-start: .85rem; }
+    .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .25rem .8rem; }
+    .form-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .25rem .8rem; }
+    .form-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .25rem .8rem; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .75rem; }
+    .entry-card { max-width: 38rem; margin: 2rem auto; border-top: .34rem solid var(--solidario); }
+    .entry-card h2 { margin-block: .35rem .5rem; }
+    .entry-actions { margin-top: 1.25rem; display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
+    .google-cta { display: inline-flex; align-items: center; gap: .6rem; padding: .65rem 1.3rem; font-size: 1.05rem; }
+    .nav-tabs { display: flex; flex-wrap: wrap; gap: .45rem; margin-bottom: 1rem; border-bottom: 2px solid var(--line); padding-bottom: .5rem; }
+    .nav-tab, .admin-subtab { background: var(--paper); color: var(--fundadores); border: 1px solid var(--line); padding: .45rem .9rem; min-height: 2.5rem; display: inline-flex; align-items: center; gap: .4rem; }
+    .nav-tab:hover:not(:disabled), .admin-subtab:hover:not(:disabled) { color: var(--paper); }
+    .nav-tab[aria-selected="true"], .admin-subtab[aria-selected="true"] { background: var(--fundadores); color: var(--paper); border-color: var(--fundadores); border-bottom: .22rem solid var(--diversidad); }
+    .metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: .75rem; margin-block: .85rem 1rem; }
+    .metric-card { padding: .75rem .9rem; border: 1px solid var(--line); border-inline-start: .25rem solid var(--diversidad); background: var(--surface); min-width: 0; }
+    .metric-value { font-family: var(--display); font-size: 1.65rem; font-weight: 700; color: var(--fundadores); line-height: 1.1; }
+    .metric-label { font-size: .9rem; color: var(--equidad); }
+    .status-badge { display: inline-flex; align-items: center; gap: .25rem; white-space: nowrap; flex-shrink: 0; padding: .15rem .55rem; border-radius: .2rem; font-size: .82rem; font-weight: 700; line-height: 1.25; border: 1px solid var(--line); background: var(--surface); color: var(--fundadores); }
+    .status-pendiente, .status-cancelada, .status-archivado { background: #eef3f5; color: #314858; border-color: #b4c5cc; }
+    .status-en_elaboracion { background: #e3f5f8; color: #00586b; border-color: #77cbd9; }
+    .status-en_revision, .status-pendiente_autorizacion { background: #fff4d6; color: #664200; border-color: #e0b95b; }
+    .status-requiere_ajustes, .status-rechazada { background: #fff1f2; color: #861d2b; border-color: #e49da6; }
+    .status-aprobado, .status-aprobada { background: #edf7de; color: #365708; border-color: #93c44b; }
+    .task-list, .review-list, .user-list { display: grid; gap: .75rem; margin-top: .75rem; }
+    .task-card, .review-item, .user-card { padding: .85rem 1rem; border: 1px solid var(--line); background: var(--paper); min-width: 0; border-radius: .25rem; }
+    .task-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: .5rem; margin-bottom: .4rem; }
+    .report-picker { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr); gap: .8rem; align-items: end; }
+    .report-pick-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 .55rem; align-items: center; }
+    .report-pick-controls label { grid-column: 1/-1; margin-top: 0; }
+    .report-space { padding: 0; }
+    .report-bar { padding: 1rem clamp(.9rem, 3vw, 1.5rem); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .6rem; border-bottom: 1px solid var(--line); }
+    .report-bar .eyebrow { color: var(--equidad); }
+    .work-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr); }
+    .index, .editor { min-width: 0; padding: clamp(.9rem, 3vw, 1.5rem); }
+    .index { border-inline-end: 1px solid var(--line); background: var(--surface); }
+    .section-list { list-style: none; margin: .65rem 0 0; padding: .16rem; max-height: 36rem; overflow: auto; }
+    .section-list li + li { margin-top: .2rem; }
+    .section-list button {
+      display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .45rem; align-items: center; width: 100%;
+      border: 1px solid var(--line); border-inline-start: .21rem solid transparent;
+      padding: .45rem .6rem; background: var(--paper); color: var(--fundadores); text-align: start;
+      line-height: 1.25; overflow-wrap: anywhere; font-size: .95rem;
+    }
+    .section-list button:hover:not(:disabled) { background: var(--surface); border-color: var(--focus); }
+    .section-list button[aria-current="true"] { border-inline-start-color: var(--focus); background: #e8f4f7; }
+    .section-list .depth-1 { margin-inline-start: .45rem; }
+    .section-list .depth-2 { margin-inline-start: .9rem; }
+    .section-list .depth-3, .section-list .depth-4, .section-list .depth-5 { margin-inline-start: 1.35rem; }
+    .editor-context-header { padding: .8rem 1rem; border: 1px solid var(--line); border-inline-start: .28rem solid var(--fundadores); background: var(--surface); border-radius: .25rem; margin-bottom: .75rem; }
+    .section-meta-grid { display: flex; flex-wrap: wrap; gap: .4rem 1rem; margin-top: .45rem; font-size: .92rem; }
+    .assignment { border-block: 1px solid var(--line); padding-block: .35rem .85rem; }
+    details { margin-block: .6rem; padding: .5rem .75rem; background: var(--surface); border: 1px solid var(--line); }
+    summary { cursor: pointer; font-weight: bold; }
+    details p { margin-block-start: .45rem; }
+    .draft-space pre, #saved-revision { margin-bottom: 0; padding: 1rem; border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; font: 1rem/1.6 var(--body); background: var(--paper); }
+    .meta-note { margin-top: .4rem; font-size: .94rem; }
+    .document-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+    .export-note { flex-basis: 100%; font-size: .94rem; }
+    .material-table { margin-block: .65rem; padding: .55rem; border: 1px solid var(--line); background: var(--paper); }
+    .workflow-space { min-width: 0; padding: clamp(.9rem, 3vw, 1.5rem); border-bottom: 1px solid var(--line); }
+    .workflow-list { margin: .4rem 0; padding-inline-start: 1.35rem; overflow-wrap: anywhere; }
+    .check-list { max-block-size: 16rem; overflow: auto; padding-block: .25rem; border: 1px solid var(--line); padding-inline: .5rem; background: var(--paper); }
+    .check-list label { display: flex; align-items: center; gap: .5rem; min-height: 2rem; margin-block: .2rem; overflow-wrap: anywhere; font-weight: 400; }
+    .check-list input { flex: 0 0 auto; width: 1.15rem; height: 1.15rem; min-height: 0; margin: 0 .15rem; }
+    .table-scroll { max-width: 100%; overflow-x: auto; margin-block: .6rem; }
+    .matrix-table-scroll table { min-width: 60rem; }
+    .matrix-table-scroll :is(th, td) { overflow-wrap: normal; }
+    .matrix-aspects-scroll :is(th, td):nth-child(2),
+    .matrix-aspects-scroll :is(th, td):nth-child(3) { min-width: 10rem; }
+    .matrix-aspects-scroll :is(th, td):nth-child(4) { min-width: 16rem; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid var(--line); padding: .42rem .55rem; text-align: start; vertical-align: top; overflow-wrap: anywhere; }
+    th { color: var(--fundadores); background: var(--surface); }
+    .compact-table th, .compact-table td { padding: .45rem .6rem; font-size: .93rem; vertical-align: middle; }
+    .compact-table .toolbar { margin-top: 0; }
+    .compact-table .toolbar button { min-height: 2.15rem; padding: .28rem .65rem; font-size: .88rem; margin-block-start: 0; }
+    .guide-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: .9rem; margin-top: .75rem; }
+    #workspace-programs-host .compact-table, #admin-programs-table-host .compact-table { min-width: 34rem; }
+    :is(#workspace-programs-host, #admin-programs-table-host) .compact-table tr > :is(th, td):nth-child(2),
+    :is(#workspace-programs-host, #admin-programs-table-host) .compact-table tr > :is(th, td):nth-child(4),
+    #admin-programs-table-host .compact-table tr > :is(th, td):nth-child(5) { white-space: nowrap; }
+    .evidence-search { display: flex; flex-wrap: wrap; gap: .5rem; align-items: flex-end; }
+    .evidence-search > div { flex: 1 1 15rem; min-width: 0; }
+    .evidence-toolbar { display: flex; flex-wrap: wrap; align-items: start; gap: .45rem; margin-block: .45rem; }
+    .evidence-version { padding-block: .6rem; overflow-wrap: anywhere; }
+    .evidence-version + .evidence-version { border-top: 1px solid var(--line); }
+    .grant-row { padding: .65rem; border: 1px solid var(--line); background: var(--surface); margin-block: .5rem; }
+    .status-help-btn { display: inline-flex; align-items: center; justify-content: center; width: 1.55rem; height: 1.55rem; min-height: 0; padding: 0; border-radius: 999px; font-size: .82rem; font-weight: 700; line-height: 1; margin-top: 0; vertical-align: middle; }
+    .status-help-popover { border-inline-start: .28rem solid var(--diversidad); background: var(--paper); }
+    .inline-badge-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+    .inline-check { display: inline-flex; align-items: center; gap: .45rem; font-weight: 400; margin-block: .4rem 0; cursor: pointer; }
+    .inline-check input { width: 1.1rem; height: 1.1rem; min-height: 0; margin: 0; }
+    .footer { margin-top: 2rem; padding-block: 1rem 1.5rem; text-align: end; border-top: 1px solid var(--line); color: var(--equidad); }
+    .footer span { margin-inline: .25rem; }
+    @media (max-width: 48rem) {
+      .masthead-content, .setup-grid, .report-picker, .work-grid, .form-grid-3, .form-grid-4, .factor-progress-grid { grid-template-columns: minmax(0, 1fr); }
+      .masthead-content { gap: 1rem; padding-block: 1.4rem; }
+      .index { border-inline-end: 0; border-bottom: 1px solid var(--line); }
+      .section-list { max-height: 17rem; }
+      .footer { text-align: center; }
+    }
+    @media (max-width: 28rem) {
+      .form-grid, .report-pick-controls { grid-template-columns: minmax(0, 1fr); }
+      .report-pick-controls button { margin-top: .4rem; justify-self: start; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Saltar al contenido</a>
+  <header class="masthead">
+    <div class="shell masthead-content">
+      <div>
+        <p class="eyebrow mast-label">Sistema interno de aseguramiento de la calidad</p>
+        <h1>SIAC Autoevaluación</h1>
+        <p>Universidad Cooperativa de Colombia · Gestión colaborativa por programas académicos.</p>
+      </div>
+      <div class="session">
+        <p id="session-label">Sesión no iniciada</p>
+        <p id="session-meta" class="session-meta" hidden></p>
+        <div class="session-actions">
+          <button id="notify-bell" type="button" class="notify-bell" aria-expanded="false" aria-controls="notify-drawer" aria-label="Notificaciones" hidden>
+            <span aria-hidden="true">&#128276;</span>
+            <span>Notificaciones</span>
+            <span id="notify-badge" class="notify-badge" hidden>0</span>
+          </button>
+          <button id="logout-btn" type="button" hidden>Cerrar sesión</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell" id="main" tabindex="-1">
+    <div class="intro-line">
+      <p id="status" class="notice" role="status" aria-live="polite" tabindex="-1">Inicie sesión con su cuenta autorizada para continuar.</p>
+      <p id="error" class="notice error" role="alert" tabindex="-1" hidden></p>
+      <div id="error-actions" class="toolbar" hidden>
+        <button id="error-retry-btn" type="button" class="secondary">Reintentar</button>
+      </div>
+    </div>
+
+    <section id="notify-drawer" class="panel notify-drawer" aria-labelledby="notify-drawer-title" hidden>
+      <div class="task-head">
+        <div>
+          <p class="eyebrow step-label">Centro de notificaciones</p>
+          <h2 id="notify-drawer-title" tabindex="-1">Notificaciones</h2>
+        </div>
+        <div class="toolbar" style="margin-top:0;">
+          <button id="notify-mark-all-btn" type="button" class="secondary">Marcar todas como leídas</button>
+          <button id="notify-close-btn" type="button" class="secondary">Cerrar</button>
+        </div>
+      </div>
+      <div id="notify-list" class="notify-list"></div>
+    </section>
+
+    <section id="entry" class="panel entry-card" aria-labelledby="entry-title">
+      <p class="eyebrow step-label">Acceso institucional</p>
+      <h2 id="entry-title" tabindex="-1">Ingreso a SIAC Autoevaluación</h2>
+      <p class="muted">Ingrese con su cuenta de Google autorizada por Planeación para consultar sus pendientes, informes y matriz institucional.</p>
+      <div class="entry-actions">
+        <button id="google-signin-btn" type="button" class="google-cta">Continuar con Google</button>
+      </div>
+      <details id="entry-fallback" hidden>
+        <summary>¿La ventana de verificación no cerró automáticamente?</summary>
+        <p class="muted">Si su navegador bloqueó el retorno automático, pegue aquí el código de confirmación de la ventana auxiliar.</p>
+        <form id="handoff-fallback-form" autocomplete="off">
+          <label for="handoff-fallback-input">Código de confirmación</label>
+          <input id="handoff-fallback-input" name="handoff" type="password" minlength="43" maxlength="43" autocomplete="off" spellcheck="false" required>
+          <button type="submit" class="secondary">Completar ingreso</button>
+        </form>
+      </details>
+    </section>
+
+    <section id="workspace" aria-labelledby="workspace-heading" hidden>
+      <h2 id="workspace-heading" class="skip" tabindex="-1">Espacio de trabajo SIAC</h2>
+      <nav class="nav-tabs" role="tablist" aria-label="Módulos de SIAC">
+        <button id="nav-workspace" type="button" role="tab" class="nav-tab" data-tab="workspace" aria-controls="tab-workspace" aria-selected="true">Mi espacio</button>
+        <button id="nav-reports" type="button" role="tab" class="nav-tab" data-tab="reports" aria-controls="tab-reports" aria-selected="false" tabindex="-1" hidden>Informes</button>
+        <button id="nav-matrix" type="button" role="tab" class="nav-tab" data-tab="matrix" aria-controls="tab-matrix" aria-selected="false" tabindex="-1">Matriz institucional</button>
+        <button id="nav-admin" type="button" role="tab" class="nav-tab" data-tab="admin" aria-controls="tab-admin" aria-selected="false" tabindex="-1" hidden>Administración</button>
+      </nav>
+          <aside id="status-help-box" class="panel notice status-help-popover" role="region" aria-labelledby="status-help-title" tabindex="-1" hidden>
+            <div class="task-head">
+              <div>
+                <p class="eyebrow step-label">Ayuda contextual de estado</p>
+                <h3 id="status-help-title">Significado del estado</h3>
+              </div>
+              <div class="toolbar" style="margin-top:0;">
+                <button id="status-help-guide-btn" type="button" class="secondary">Ver guía completa</button>
+                <button id="status-help-close-btn" type="button" class="secondary">Cerrar</button>
+              </div>
+            </div>
+            <p id="status-help-meaning" class="meta-note"></p>
+            <p id="status-help-actor" class="meta-note"></p>
+            <p id="status-help-next" class="meta-note"></p>
+            <p id="status-help-scope" class="meta-note muted"></p>
+          </aside>
+
+          <!-- TAB 1: MI ESPACIO -->
+          <section id="tab-workspace" role="tabpanel" aria-labelledby="nav-workspace">
+            <section class="panel" aria-labelledby="my-profile-heading">
+              <div class="task-head">
+                <div>
+                  <p class="eyebrow step-label">Panel personalizado</p>
+                  <h2 id="my-profile-heading">Mi espacio de trabajo</h2>
+                  <p id="my-profile-summary" class="muted"></p>
+                </div>
+                <button id="workspace-refresh-btn" type="button" class="secondary">Actualizar</button>
+              </div>
+              <div id="my-metrics" class="metrics-grid"></div>
+              <div id="ws-quick-actions" class="quick-actions-grid" aria-label="Accesos rápidos"></div>
+            </section>
+
+            <section id="workspace-transfer-alert" class="panel notice warn" aria-labelledby="ws-transfer-heading" hidden>
+              <div class="task-head">
+                <div>
+                  <h3 id="ws-transfer-heading">Propuesta de transferencia de administración principal</h3>
+                  <p id="ws-transfer-text"></p>
+                </div>
+                <button id="ws-transfer-open-btn" type="button" class="accent">Revisar en Administración</button>
+              </div>
+            </section>
+
+            <section id="workspace-filters-panel" class="panel" aria-labelledby="ws-filters-heading">
+              <div class="task-head">
+                <div>
+                  <p class="eyebrow step-label">Filtros de seguimiento</p>
+                  <h3 id="ws-filters-heading">Filtrar programas, actividades y avance</h3>
+                </div>
+                <button id="ws-filter-reset" type="button" class="secondary">Limpiar filtros</button>
+              </div>
+              <div id="workspace-filters" class="form-grid-3" style="margin-top:.5rem;">
+                <div>
+                  <label for="ws-filter-level">Nivel académico</label>
+                  <select id="ws-filter-level"></select>
+                </div>
+                <div>
+                  <label for="ws-filter-faculty">Facultad</label>
+                  <select id="ws-filter-faculty"></select>
+                </div>
+                <div>
+                  <label for="ws-filter-program">Programa</label>
+                  <select id="ws-filter-program"></select>
+                </div>
+                <div>
+                  <label for="ws-filter-area">Área</label>
+                  <select id="ws-filter-area"></select>
+                </div>
+                <div>
+                  <label for="ws-filter-responsible">Responsable</label>
+                  <select id="ws-filter-responsible"></select>
+                </div>
+                <div>
+                  <label for="ws-filter-status">Estado</label>
+                  <select id="ws-filter-status"></select>
+                </div>
+              </div>
+            </section>
+
+            <section id="workspace-programs-section" class="panel" aria-labelledby="ws-programs-heading">
+              <div class="task-head">
+                <div>
+                  <p class="eyebrow step-label">Catálogo accesible</p>
+                  <h3 id="ws-programs-heading">Programas académicos</h3>
+                </div>
+                <span id="ws-programs-count" class="muted"></span>
+              </div>
+               <div id="workspace-programs-host" class="table-scroll" tabindex="0" role="region" aria-label="Tabla de programas de Mi espacio"></div>
+            </section>
+
+            <section id="my-tasks-section" class="panel" aria-labelledby="my-tasks-heading">
+              <p class="eyebrow step-label">Responsabilidades asignadas</p>
+              <h3 id="my-tasks-heading">Mis actividades</h3>
+              <div id="my-tasks-list" class="task-list"></div>
+            </section>
+
+            <section id="deadlines-alerts-section" class="panel" aria-labelledby="deadlines-alerts-heading">
+              <p class="eyebrow step-label">Alertas de calendario</p>
+              <h3 id="deadlines-alerts-heading">Próximas a vencer y atrasadas</h3>
+              <div class="setup-grid" style="margin-top:.75rem;">
+                <div class="alert-column">
+                  <h4>Atrasadas <span id="overdue-count-badge" class="status-badge status-requiere_ajustes">0</span></h4>
+                  <div id="overdue-tasks-list" class="task-list"></div>
+                </div>
+                <div class="alert-column">
+                  <h4>Próximas a vencer <span id="upcoming-count-badge" class="status-badge status-en_revision">0</span></h4>
+                  <div id="upcoming-tasks-list" class="task-list"></div>
+                </div>
+              </div>
+            </section>
+
+            <section id="review-queue-section" class="panel" aria-labelledby="review-queue-heading" hidden>
+              <p class="eyebrow step-label">Control de calidad</p>
+              <h3 id="review-queue-heading">Revisión pendiente</h3>
+              <p id="review-duties-note" class="muted">Separación de funciones activa: ningún participante puede aprobar o devolver sus propios envíos.</p>
+              <div id="review-queue-list" class="review-list"></div>
+            </section>
+
+            <section id="workspace-summary" class="panel" aria-labelledby="summary-heading">
+              <p class="eyebrow step-label">Seguimiento consolidado</p>
+              <h3 id="summary-heading">Avance por programa y por factor</h3>
+              <div id="summary-table-host" class="table-scroll"></div>
+              <div id="factor-progress-host" class="factor-progress-grid"></div>
+              <details open>
+                <summary>Historial reciente de revisión y cambios</summary>
+                <div id="workspace-history"></div>
+              </details>
+            </section>
+
+            <section id="workspace-status-guide" class="panel" aria-labelledby="status-guide-heading" tabindex="-1">
+              <p class="eyebrow step-label">Referencia permanente</p>
+              <h3 id="status-guide-heading">Guía de estados y flujo de trabajo</h3>
+              <p class="meta-note">Estos cinco estados corresponden a las secciones y actividades. No equivalen al estado general del informe ni al de las solicitudes administrativas.</p>
+              <div class="guide-grid">
+                <div>
+                  <h4>Estados de secciones y actividades</h4>
+                  <div class="table-scroll">
+                    <table class="compact-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Estado</th>
+                          <th scope="col">Significado</th>
+                          <th scope="col">Quién realiza la transición</th>
+                          <th scope="col">Siguiente acción</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td><span class="status-badge status-pendiente"><span aria-hidden="true">&#9675;</span> Pendiente</span></td>
+                          <td>Sección asignada sin avances guardados todavía.</td>
+                          <td>Responsable / Autor asignado</td>
+                          <td>Redactar contenido, adjuntar evidencias y guardar avance o enviar a revisión.</td>
+                        </tr>
+                        <tr>
+                          <td><span class="status-badge status-en_elaboracion"><span aria-hidden="true">&#9998;</span> En elaboración</span></td>
+                          <td>La persona responsable está redactando o completando el borrador de la sección.</td>
+                          <td>Responsable / Autor asignado</td>
+                          <td>Finalizar contenido y evidencias y pulsar «Enviar a revisión».</td>
+                        </tr>
+                        <tr>
+                          <td><span class="status-badge status-en_revision"><span aria-hidden="true">&#9719;</span> En revisión</span></td>
+                          <td>Envío bloqueado temporalmente para edición mientras el equipo revisor evalúa la calidad.</td>
+                          <td>Revisor, Coordinación, Aprobación o Administración</td>
+                          <td>Evaluar texto y evidencias para «Aprobar» o «Devolver con ajustes».</td>
+                        </tr>
+                        <tr>
+                          <td><span class="status-badge status-requiere_ajustes"><span aria-hidden="true">&#8617;</span> Requiere ajustes</span></td>
+                          <td>Devuelta con observaciones; vuelve a estar habilitada para corrección por el autor.</td>
+                          <td>Responsable / Autor asignado</td>
+                          <td>Atender las observaciones, guardar cambios y reenviar a revisión.</td>
+                        </tr>
+                        <tr>
+                          <td><span class="status-badge status-aprobado"><span aria-hidden="true">&#10003;</span> Aprobado</span></td>
+                          <td>Sección validada y cerrada en solo lectura dentro del borrador colaborativo.</td>
+                          <td>Cierre por Revisor, Coordinación, Aprobación o Administración</td>
+                          <td>Integración final cuando se consolide el informe completo.</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                 <div hidden>
+                   <h4>Estados del informe completo</h4>
+                  <p class="notice warn" style="margin-top:.45rem;">Distinción explícita: el estado individual de cada sección o actividad es independiente del estado general del informe completo hasta consolidar el informe.</p>
+                  <div class="table-scroll">
+                    <table class="compact-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Estado del informe</th>
+                          <th scope="col">Edición</th>
+                          <th scope="col">Quién realiza la transición</th>
+                          <th scope="col">Siguiente acción</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td><strong>Sin activar</strong></td>
+                          <td>Estructura lista sin seguimiento activo.</td>
+                          <td>Coordinación o Administración</td>
+                          <td>Designar revisor y activar el seguimiento del informe.</td>
+                        </tr>
+                        <tr>
+                          <td><strong>Borrador</strong></td>
+                          <td>Editable por secciones asignadas.</td>
+                          <td>Coordinación o Administración</td>
+                          <td>Consolidar aportes de secciones y enviar el informe completo a revisión.</td>
+                        </tr>
+                        <tr>
+                          <td><strong>Enviado</strong></td>
+                          <td>Edición bloqueada en revisión general.</td>
+                          <td>Revisor del informe</td>
+                          <td>Validar el informe completo o devolverlo con observaciones generales.</td>
+                        </tr>
+                        <tr>
+                          <td><strong>Validado</strong></td>
+                          <td>Edición bloqueada pendiente de aprobación.</td>
+                          <td>Aprobación institucional</td>
+                          <td>Aprobar formalmente la edición del informe.</td>
+                        </tr>
+                        <tr>
+                          <td><strong>Devuelto</strong></td>
+                          <td>Reabierto para ajustes generales.</td>
+                          <td>Coordinación o Administración</td>
+                          <td>Ajustar secciones observadas y reenviar el informe completo.</td>
+                        </tr>
+                        <tr>
+                          <td><strong>Aprobado</strong></td>
+                          <td>Versión aprobada lista para cierre.</td>
+                          <td>Coordinación o Administración</td>
+                          <td>Consolidar la edición final del informe o abrir corrección si aplica.</td>
+                        </tr>
+                        <tr>
+                          <td><strong>Consolidado</strong></td>
+                          <td>Versión final cerrada para consulta y exportación Word/PDF.</td>
+                          <td>Coordinación o Administración (solo reapertura excepcional)</td>
+                          <td>Descargar versión oficial en Word (.docx) o PDF.</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                 <div hidden>
+                   <h4>Estados de solicitudes administrativas (Programas académicos)</h4>
+                  <div class="table-scroll">
+                    <table class="compact-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Estado de solicitud</th>
+                          <th scope="col">Significado</th>
+                          <th scope="col">Quién actúa</th>
+                          <th scope="col">Siguiente acción</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td><span class="status-badge status-pendiente_autorizacion"><span aria-hidden="true">&#9719;</span> Pendiente de autorización</span></td>
+                          <td>Solicitud registrada en espera de validación por un segundo aprobador de Planeación (la autoaprobación está prohibida).</td>
+                          <td>Segundo aprobador habilitado de Planeación</td>
+                          <td>Aprobar, solicitar ajustes con observación o rechazar.</td>
+                        </tr>
+                        <tr>
+                          <td><span class="status-badge status-aprobada"><span aria-hidden="true">&#10003;</span> Aprobada</span></td>
+                          <td>Solicitud autorizada por segunda firma; el cambio ya está aplicado al catálogo activo.</td>
+                          <td>Cierre definitivo</td>
+                          <td>El programa queda disponible en Mi espacio e Informes.</td>
+                        </tr>
+                        <tr>
+                          <td><span class="status-badge status-requiere_ajustes"><span aria-hidden="true">&#8617;</span> Requiere ajustes</span></td>
+                          <td>Devuelta al solicitante con observaciones para corregir datos o ampliar justificación.</td>
+                          <td>Administrador solicitante</td>
+                          <td>Corregir los campos indicados y pulsar «Reenviar».</td>
+                        </tr>
+                        <tr>
+                          <td><span class="status-badge status-rechazada"><span aria-hidden="true">&#10005;</span> Rechazada</span></td>
+                          <td>Solicitud denegada por el segundo aprobador con observación motivada; no modifica el catálogo.</td>
+                          <td>Cierre definitivo</td>
+                          <td>Consultar el motivo registrado en el historial.</td>
+                        </tr>
+                        <tr>
+                          <td><span class="status-badge status-cancelada"><span aria-hidden="true">&#8856;</span> Cancelada</span></td>
+                          <td>Solicitud desistida por el solicitante o por Administración principal antes de su aprobación.</td>
+                          <td>Cierre definitivo</td>
+                          <td>Crear una nueva solicitud si se requiere retomar el trámite.</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </section>
+
+          <!-- TAB 2: INFORMES -->
+          <section id="tab-reports" role="tabpanel" aria-labelledby="nav-reports" hidden>
+            <section class="panel" aria-labelledby="catalog-filter-heading">
+              <div class="task-head">
+                <div>
+                  <p class="eyebrow step-label">Catálogo académico</p>
+                  <h2 id="catalog-filter-heading">Selección de programa e informe</h2>
+                </div>
+                <label id="reports-show-archived-wrap" class="inline-check" hidden>
+                  <input id="reports-show-archived-toggle" type="checkbox">
+                  <span>Ver archivados</span>
+                </label>
+              </div>
+              <div class="form-grid-3">
+                <div>
+                  <label for="filter-level">Nivel académico</label>
+                  <select id="filter-level"></select>
+                </div>
+                <div>
+                  <label for="filter-faculty">Facultad</label>
+                  <select id="filter-faculty"></select>
+                </div>
+                <div>
+                  <label for="filter-program">Programa académico</label>
+                  <select id="filter-program"></select>
+                </div>
+              </div>
+              <div class="report-pick-controls" style="margin-top:.85rem;">
+                <label for="open-report">Informe disponible</label>
+                <select id="open-report"></select>
+                <button type="button" id="refresh-reports-btn" class="secondary">Actualizar</button>
+              </div>
+            </section>
+
+            <section id="reports-empty-state" class="panel notice" role="status" aria-live="polite" hidden>
+              <div class="task-head">
+                <div>
+                  <h3 id="reports-empty-title">Este programa todavía no tiene informes de autoevaluación</h3>
+                  <p id="reports-empty-note" class="meta-note muted">Seleccione otro programa académico o cambie los filtros.</p>
+                </div>
+                <button id="reports-empty-create-btn" type="button" class="accent" hidden>Crear informe nuevo</button>
+              </div>
+            </section>
+
+            <section id="reports-archived-panel" class="panel" aria-labelledby="reports-archived-heading" hidden>
+              <p class="eyebrow step-label">Archivo de borradores</p>
+              <h3 id="reports-archived-heading">Informes archivados</h3>
+              <p class="muted">Esta lista muestra los datos del archivo y permite restaurar borradores. No abre el contenido del informe archivado.</p>
+              <div id="reports-archived-list" class="task-list"></div>
+            </section>
+
+            <details id="create-report-details" hidden>
+              <summary>Crear informe nuevo</summary>
+              <section class="panel" style="margin-top:.75rem; margin-bottom:0;" aria-labelledby="create-report-heading">
+                <p class="eyebrow step-label">Apertura de informe</p>
+                <h3 id="create-report-heading">Crear informe nuevo</h3>
+                <form id="report-form" autocomplete="off" novalidate>
+                  <div class="form-grid">
+                    <div>
+                      <label for="report-create-level">Nivel académico</label>
+                      <select id="report-create-level" name="levelId"></select>
+                    </div>
+                    <div>
+                      <label for="report-create-faculty">Facultad</label>
+                      <select id="report-create-faculty" name="facultyId"></select>
+                    </div>
+                    <div>
+                      <label for="create-program">Programa académico</label>
+                      <select id="create-program" name="programId" required></select>
+                    </div>
+                    <div>
+                      <label for="report-macro">Macroestructura</label>
+                      <select id="report-macro" name="macrostructureId" required></select>
+                    </div>
+                    <div>
+                      <label for="report-title">Título del informe</label>
+                      <input id="report-title" name="title" maxlength="200" required>
+                    </div>
+                    <div>
+                      <label for="report-year">Año</label>
+                      <input id="report-year" name="reportYear" inputmode="numeric" pattern="[1-9][0-9]{3}" maxlength="4" value="2026" required>
+                    </div>
+                    <div>
+                      <label for="report-period">Periodo de evaluación</label>
+                      <input id="report-period" name="period" maxlength="64" value="2026-2" required>
+                    </div>
+                  </div>
+                  <p id="report-macro-empty" class="notice warn" hidden>No hay macroestructuras disponibles para crear informes en este momento.</p>
+                  <button id="create-report" type="submit">Crear informe y secciones</button>
+                </form>
+              </section>
+            </details>
+
+            <section id="report-space" class="panel report-space" aria-labelledby="active-report" hidden>
+              <header class="report-bar">
+                <div>
+                  <p id="report-context" class="eyebrow"></p>
+                  <h2 id="active-report" tabindex="-1"></h2>
+                  <p id="report-timing" class="meta-note"></p>
+                  <p id="report-macro-details" class="meta-note muted"></p>
+                </div>
+                <div id="document-actions" class="document-actions">
+                  <button id="generate-draft" class="secondary" type="button">Generar borrador TXT</button>
+                  <button id="export-docx" type="button" hidden>Descargar Word (.docx)</button>
+                  <button id="export-pdf" type="button" hidden>Descargar PDF</button>
+                   <button id="btn-archive-report" class="secondary" type="button" hidden>Archivar informe</button>
+                   <p id="report-archive-note" class="muted export-note" hidden></p>
+                  <p id="export-note" class="muted export-note" role="status" hidden></p>
+                </div>
+              </header>
+
+              <section id="workflow-space" class="workflow-space" hidden>
+                <details id="workflow-panel">
+                  <summary>Gestión de edición, revisor y estado general del informe</summary>
+                  <div style="margin-top:.75rem;">
+                    <form id="workflow-activate" hidden>
+                      <label for="workflow-reviewer">Revisor designado</label>
+                      <select id="workflow-reviewer" name="reviewerId" required></select>
+                      <button type="submit">Activar seguimiento del informe</button>
+                    </form>
+                    <div id="workflow-active" hidden>
+                      <div class="form-grid">
+                        <div>
+                          <p id="workflow-summary" class="notice"></p>
+                          <label for="workflow-edition">Versión del informe</label>
+                           <select id="workflow-edition"></select>
+                           <div id="workflow-fixed-history" hidden></div>
+                        </div>
+                        <div id="workflow-action-area" hidden>
+                          <form id="workflow-transition">
+                            <label for="workflow-action">Acción sobre el informe</label>
+                            <select id="workflow-action" name="transition" required></select>
+                            <label for="workflow-observation">Observación (obligatoria para devolución)</label>
+                            <textarea id="workflow-observation" name="observation" maxlength="2000" rows="2"></textarea>
+                            <button type="submit">Confirmar transición</button>
+                          </form>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </details>
+              </section>
+
+              <div id="work-grid" class="work-grid">
+                <nav class="index" aria-labelledby="section-heading">
+                  <h3 id="section-heading">Índice de secciones</h3>
+                  <p id="section-count" class="muted"></p>
+                  <label for="section-search">Buscar secciones</label>
+                  <input id="section-search" type="search" placeholder="Ej. Factor 1, Estudiantes">
+                  <ol id="sections" class="section-list" role="list"></ol>
+                  <p id="no-sections" class="muted" hidden>No hay secciones que coincidan.</p>
+                </nav>
+
+                <div class="editor">
+                  <p id="choose-section" class="muted">Seleccione una sección en el índice para ver o editar su contenido.</p>
+                  <section id="section-detail" aria-labelledby="section-title" hidden>
+                    <div id="editor-context-header" class="editor-context-header">
+                      <p id="section-path" class="eyebrow step-label"></p>
+                      <h3 id="section-title" tabindex="-1"></h3>
+                      <p id="assignment-state" class="meta-note"></p>
+                      <div id="section-meta-grid" class="section-meta-grid muted"></div>
+                    </div>
+                <p id="editor-observation" class="notice warn" hidden></p>
+                <div id="editor-comments-history" class="panel" style="margin-top:.65rem; background:var(--surface);" hidden></div>
+                <p id="editor-dirty-notice" class="notice warn" hidden>Tiene cambios sin guardar en esta sección.</p>
+
+                <details id="guide" hidden>
+                  <summary>Guía de la macroestructura</summary>
+                  <p id="guidance"></p>
+                </details>
+
+                <details id="section-assign-details" hidden>
+                  <summary>Asignar responsables y fecha límite de esta sección</summary>
+                  <form id="workflow-assignment" class="assignment">
+                    <fieldset>
+                      <legend>Responsables elegibles</legend>
+                      <div id="workflow-assignees" class="check-list"></div>
+                    </fieldset>
+                    <label for="workflow-due">Fecha límite</label>
+                    <input id="workflow-due" type="date" name="dueDate">
+                    <button type="submit" class="secondary">Guardar responsables y fecha</button>
+                  </form>
+                </details>
+
+                <form id="content-form" autocomplete="off">
+                  <label for="content">Contenido de la sección</label>
+                  <textarea id="content" name="content" rows="9" maxlength="60000" aria-describedby="edit-note"></textarea>
+                  <p id="edit-note" class="muted"></p>
+                  <div class="toolbar">
+                    <button id="save-content" type="submit">Guardar contenido</button>
+                    <button id="btn-send-review" type="button" class="accent" hidden>Enviar a revisión</button>
+                  </div>
+                </form>
+
+                <div id="editor-review-box" class="panel" style="margin-top:1rem;" hidden>
+                  <h4>Revisión de la sección</h4>
+                  <label for="editor-review-obs">Observación de revisión</label>
+                  <textarea id="editor-review-obs" rows="2" maxlength="2000" placeholder="Obligatoria al devolver para ajustes"></textarea>
+                  <div class="toolbar">
+                    <button id="btn-editor-approve" type="button" class="accent">Aprobar sección</button>
+                    <button id="btn-editor-return" type="button" class="secondary">Devolver con ajustes</button>
+                  </div>
+                </div>
+
+                <details id="section-matrix-sync" hidden>
+                  <summary>Incorporar contenido desde Matriz institucional</summary>
+                  <div id="section-matrix-sync-body"></div>
+                </details>
+
+                <details id="section-materials" hidden>
+                  <summary>Tablas y referencias de evidencia</summary>
+                  <div id="section-materials-body"></div>
+                </details>
+
+                <details id="section-word-charts" hidden>
+                  <summary>Importar desde Word (.docx) y gráficas</summary>
+                  <div id="section-word-charts-body"></div>
+                </details>
+
+                <details id="section-deadlines" hidden>
+                  <summary>Plazos y solicitudes de ampliación</summary>
+                  <div id="section-deadlines-body"></div>
+                </details>
+
+                <details id="section-evidence" open>
+                  <summary>Evidencias y anexos de la sección</summary>
+                  <div id="section-evidence-body"></div>
+                </details>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <section id="draft-space" class="panel draft-space" aria-labelledby="draft-heading" hidden>
+          <p class="eyebrow step-label">Consolidación</p>
+          <h2 id="draft-heading" tabindex="-1">Borrador documental</h2>
+          <p class="muted">Vista de trabajo consolidada de las secciones visibles.</p>
+          <button type="button" class="secondary" id="download-txt-btn">Descargar borrador (.txt)</button>
+          <pre id="draft-text"></pre>
+        </section>
+      </section>
+
+      <!-- TAB 3: MATRIZ INSTITUCIONAL -->
+       <section id="tab-matrix" role="tabpanel" aria-labelledby="nav-matrix" hidden>
+        <section class="panel" aria-labelledby="matrix-heading">
+          <p class="eyebrow step-label">Acuerdo 01 y Recomendaciones</p>
+          <h2 id="matrix-heading">Matriz institucional de autoevaluación</h2>
+          <p id="matrix-summary-counts" class="meta-note"></p>
+
+          <div class="form-grid-3" style="margin-top:.75rem;">
+            <div>
+              <label for="matrix-filter-factor">Filtrar por factor</label>
+              <select id="matrix-filter-factor"></select>
+            </div>
+            <div>
+              <label for="matrix-filter-area">Filtrar por área institucional</label>
+              <select id="matrix-filter-area"></select>
+            </div>
+            <div>
+              <label for="matrix-filter-search">Buscar aspecto o característica</label>
+              <input id="matrix-filter-search" type="search" placeholder="Ej. Currículo, PEP, Investigación">
+            </div>
+          </div>
+        </section>
+
+        <section id="matrix-assign-panel" class="panel" aria-labelledby="matrix-assign-heading" hidden>
+          <p class="eyebrow step-label">Distribución de responsabilidades</p>
+          <h3 id="matrix-assign-heading">Asignar factor y aspectos a responsable</h3>
+          <form id="matrix-assign-form" autocomplete="off">
+            <div class="form-grid-3">
+              <div>
+                <label for="matrix-assign-program">Programa</label>
+                <select id="matrix-assign-program" name="programId" required></select>
+              </div>
+              <div>
+                <label for="matrix-assign-report">Informe</label>
+                 <select id="matrix-assign-report" name="reportId" aria-describedby="matrix-assign-report-note" required></select>
+                 <p id="matrix-assign-report-note" class="muted meta-note" role="status" hidden></p>
+              </div>
+              <div>
+                <label for="matrix-assign-factor">Factor institucional</label>
+                <select id="matrix-assign-factor" name="factorCode" required></select>
+              </div>
+              <div>
+                <label for="matrix-assign-area">Área responsable</label>
+                <select id="matrix-assign-area" name="areaId" required></select>
+              </div>
+              <div>
+                <label for="matrix-assign-user">Líder responsable</label>
+                <select id="matrix-assign-user" name="assigneeId" required></select>
+              </div>
+              <div>
+                <label for="matrix-assign-priority">Prioridad</label>
+                <select id="matrix-assign-priority" name="priority" required>
+                  <option value="alta">Alta</option>
+                  <option value="media" selected>Media</option>
+                  <option value="baja">Baja</option>
+                </select>
+              </div>
+              <div>
+                <label for="matrix-assign-due">Fecha límite</label>
+                <input id="matrix-assign-due" name="dueDate" type="date" required>
+              </div>
+            </div>
+            <fieldset style="margin-top:.75rem; border:1px solid var(--line); padding:.65rem;">
+              <legend>Participantes de apoyo</legend>
+              <div id="matrix-assign-supports" class="check-list"></div>
+            </fieldset>
+            <fieldset style="margin-top:.75rem; border:1px solid var(--line); padding:.65rem;">
+              <legend>Aspectos del factor seleccionado</legend>
+              <div id="matrix-assign-aspects" class="check-list"></div>
+            </fieldset>
+            <button type="submit">Asignar factor y aspectos</button>
+          </form>
+        </section>
+
+        <section class="panel" aria-labelledby="matrix-aspects-heading">
+          <h3 id="matrix-aspects-heading">Aspectos y áreas participantes</h3>
+          <p class="meta-note muted">En pantallas estrechas, desplace la tabla para recorrer todas las columnas.</p>
+          <div class="table-scroll matrix-table-scroll matrix-aspects-scroll" role="region" aria-labelledby="matrix-aspects-heading" tabindex="0">
+            <table>
+              <thead>
+                <tr>
+                  <th>Código</th>
+                  <th>Factor</th>
+                  <th>Característica</th>
+                  <th>Aspecto</th>
+                  <th>Lidera (L)</th>
+                  <th>Apoya (A)</th>
+                  <th>Sección alta-2025</th>
+                </tr>
+              </thead>
+              <tbody id="matrix-aspects-body"></tbody>
+            </table>
+          </div>
+          <details>
+            <summary id="matrix-recommendations-heading">Recomendaciones institucionales (C-01 a C-10)</summary>
+            <div class="table-scroll matrix-table-scroll" role="region" aria-labelledby="matrix-recommendations-heading" tabindex="0">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Código</th>
+                    <th>Recomendación</th>
+                    <th>Factores vinculados</th>
+                    <th>Áreas</th>
+                  </tr>
+                </thead>
+                <tbody id="matrix-recommendations-body"></tbody>
+              </table>
+            </div>
+          </details>
+        </section>
+      </section>
+
+      <!-- TAB 4: ADMINISTRACIÓN -->
+       <section id="tab-admin" role="tabpanel" aria-labelledby="nav-admin" hidden>
+        <nav class="nav-tabs" role="tablist" aria-label="Submódulos de administración">
+          <button id="admin-subtab-users" type="button" role="tab" class="admin-subtab" data-admin-subtab="users" aria-selected="true" aria-controls="admin-users-panel">Usuarios y gobierno</button>
+          <button id="admin-subtab-programs" type="button" role="tab" class="admin-subtab" data-admin-subtab="programs" aria-selected="false" aria-controls="admin-programs-panel">Programas académicos</button>
+          <button id="admin-subtab-model" type="button" role="tab" class="admin-subtab" data-admin-subtab="model" aria-selected="false" aria-controls="admin-model-panel">
+            Modelo de evaluación
+            <span id="admin-model-pending-badge" class="notify-badge" hidden>0</span>
+          </button>
+          <button id="admin-subtab-approvals" type="button" role="tab" class="admin-subtab" data-admin-subtab="approvals" aria-selected="false" aria-controls="admin-approvals-panel">
+            Solicitudes de autorización
+            <span id="admin-approvals-pending-badge" class="notify-badge" hidden>0</span>
+          </button>
+          <button id="admin-subtab-history" type="button" role="tab" class="admin-subtab" data-admin-subtab="history" aria-selected="false" aria-controls="admin-history-panel">Historial administrativo</button>
+        </nav>
+
+        <div id="admin-users-panel" role="tabpanel" aria-labelledby="admin-subtab-users">
+        <div class="setup-grid">
+          <section class="panel" aria-labelledby="admin-invite-heading">
+            <p class="eyebrow step-label">Administración · Usuarios</p>
+            <h2 id="admin-invite-heading">Invitar usuario autorizado</h2>
+            <p class="muted">Los usuarios invitados ingresan directamente con «Continuar con Google», sin códigos manuales.</p>
+            <form id="admin-invite-form" autocomplete="off">
+              <label for="invite-email">Correo Google / Gmail</label>
+              <input id="invite-email" name="email" type="email" maxlength="254" required placeholder="nombre.apellido@gmail.com">
+              <label for="invite-name">Nombre completo</label>
+              <input id="invite-name" name="fullName" maxlength="150" required placeholder="Ej. Andrés Ramírez">
+              <label for="invite-area">Área institucional</label>
+              <select id="invite-area" name="areaId" required></select>
+              <fieldset style="margin-top:.85rem; border:1px solid var(--line); padding:.65rem;">
+                <legend>Ámbito y rol asignado</legend>
+                <div id="invite-grants-host"></div>
+                <button id="invite-add-grant" type="button" class="secondary" style="margin-top:.5rem;">Agregar otro ámbito</button>
+              </fieldset>
+              <button type="submit">Invitar usuario</button>
+            </form>
+          </section>
+
+          <section class="panel" aria-labelledby="admin-users-heading">
+            <div class="task-head">
+              <div>
+                <p class="eyebrow step-label">Directorio institucional</p>
+                <h2 id="admin-users-heading">Usuarios registrados</h2>
+              </div>
+              <button id="admin-refresh-users-btn" type="button" class="secondary">Actualizar</button>
+            </div>
+            <label for="admin-users-search">Buscar usuario por nombre, correo o área</label>
+            <input id="admin-users-search" type="search" placeholder="Filtrar directorio…">
+
+            <div id="admin-edit-panel" class="panel" style="margin-top:.85rem; background:var(--surface);" hidden>
+              <h3>Editar usuario</h3>
+              <form id="admin-edit-form" autocomplete="off">
+                <input type="hidden" name="principalId">
+                <p id="admin-edit-email" class="muted"></p>
+                <label for="edit-fullname">Nombre completo</label>
+                <input id="edit-fullname" name="fullName" maxlength="150" required>
+                <label for="edit-area">Área institucional</label>
+                <select id="edit-area" name="areaId" required></select>
+                <fieldset style="margin-top:.75rem; border:1px solid var(--line); padding:.65rem; background:var(--paper);">
+                  <legend>Permisos por nombre</legend>
+                  <div id="edit-grants-host"></div>
+                  <button id="edit-add-grant" type="button" class="secondary" style="margin-top:.5rem;">Agregar permiso</button>
+                </fieldset>
+                <div class="toolbar">
+                  <button type="submit">Guardar cambios</button>
+                  <button id="admin-edit-cancel" type="button" class="secondary">Cancelar</button>
+                </div>
+              </form>
+            </div>
+
+            <div id="admin-users-list" class="user-list"></div>
+          </section>
+        </div>
+
+        <section id="admin-governance-panel" class="panel" aria-labelledby="admin-governance-heading">
+          <p class="eyebrow step-label">Gobierno institucional</p>
+          <h2 id="admin-governance-heading">Gobierno y transferencia de administración principal</h2>
+          <p id="governance-owner-summary" class="meta-note"></p>
+          <p id="governance-custody-notice" class="notice warn">
+            Distinción importante: Delegar o transferir el rol de Propietario / Administrador principal en SIAC modifica únicamente la administración funcional de la plataforma. Esta acción NO transfiere la propiedad técnica ni la custodia de Google Cloud, Google Apps Script, Google Sheets ni Google Drive.
+          </p>
+          <p id="governance-non-owner-note" class="muted" hidden>
+            Solo el Propietario / Administrador principal actual puede delegar o retirar el rol de Administrador institucional e iniciar o cancelar la transferencia de administración principal.
+          </p>
+          <form id="owner-transfer-propose-form" autocomplete="off" hidden>
+            <div class="form-grid">
+              <div>
+                <label for="transfer-target-user">Persona destinataria verificada</label>
+                <select id="transfer-target-user" name="toPrincipalId" required></select>
+              </div>
+              <div>
+                <label for="transfer-prior-mode">Rol posterior del propietario saliente</label>
+                <select id="transfer-prior-mode" name="priorAdminMode" required>
+                  <option value="keep_admin">Conservar rol de Administrador institucional</option>
+                  <option value="demote_none">Retirar privilegios de administración</option>
+                </select>
+              </div>
+            </div>
+            <button id="btn-transfer-propose" type="submit">Proponer transferencia de administración principal</button>
+          </form>
+          <div id="owner-transfer-pending-box" class="notice" hidden>
+            <p id="owner-transfer-pending-text"></p>
+            <div id="owner-transfer-cancel-area" hidden style="margin-top:.65rem;">
+              <label for="transfer-cancel-reason">Motivo de cancelación (opcional)</label>
+              <input id="transfer-cancel-reason" maxlength="500" placeholder="Ej. Cambio de cronograma institucional">
+              <button id="btn-transfer-cancel" type="button" class="secondary" style="margin-top:.5rem;">Cancelar propuesta de transferencia</button>
+            </div>
+            <div id="owner-transfer-accept-area" hidden style="margin-top:.65rem;">
+              <label style="display:flex;align-items:center;gap:.5rem;font-weight:400;">
+                <input id="transfer-accept-confirm" type="checkbox" style="width:1.15rem;height:1.15rem;min-height:0;">
+                <span>Confirmo asumir la administración principal funcional de SIAC (sin transferencia de propiedad técnica de Google Cloud, Apps Script, Sheets ni Drive).</span>
+              </label>
+              <button id="btn-transfer-accept" type="button" class="accent" style="margin-top:.5rem;">Aceptar administración principal</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="admin-audit-heading">
+          <div class="task-head">
+            <div>
+              <p class="eyebrow step-label">Trazabilidad</p>
+              <h3 id="admin-audit-heading">Auditoría de usuarios y permisos</h3>
+            </div>
+            <button id="admin-audit-btn" type="button" class="secondary">Consultar auditoría</button>
+          </div>
+          <div id="admin-audit-list" class="table-scroll" style="margin-top:.75rem;"></div>
+        </section>
+
+        <details id="admin-excel-panel">
+          <summary>Importación y plantilla Excel de usuarios (.xlsx)</summary>
+          <div id="admin-excel-host" style="margin-top:.75rem;"></div>
+        </details>
+
+        <details id="admin-deadlines-inbox">
+          <summary>Solicitudes pendientes de ampliación de plazo</summary>
+          <div id="admin-deadlines-host" style="margin-top:.75rem;"></div>
+        </details>
+        </div>
+
+        <div id="admin-programs-panel" role="tabpanel" aria-labelledby="admin-subtab-programs" hidden>
+          <section class="panel" aria-labelledby="admin-programs-heading">
+            <div class="task-head">
+              <div>
+                <p class="eyebrow step-label">Administración · Programas académicos</p>
+                <h2 id="admin-programs-heading">Catálogo institucional de programas</h2>
+                <p id="admin-programs-count" class="meta-note muted"></p>
+              </div>
+              <button id="btn-program-request-new" type="button" class="accent">Solicitar nuevo programa</button>
+            </div>
+            <p id="admin-programs-no-approver-note" class="notice warn" hidden>
+              Para tramitar solicitudes de creación, edición o archivo de programas se requiere al menos un segundo aprobador habilitado distinto a usted en «Solicitudes de autorización».
+            </p>
+            <div class="form-grid-4" style="margin-top:.65rem;">
+              <div>
+                <label for="admin-programs-search">Buscar programa o SNIES</label>
+                <input id="admin-programs-search" type="search" placeholder="Nombre, SNIES, código o campus…">
+              </div>
+              <div>
+                <label for="admin-programs-filter-level">Nivel</label>
+                <select id="admin-programs-filter-level"></select>
+              </div>
+              <div>
+                <label for="admin-programs-filter-faculty">Facultad</label>
+                <select id="admin-programs-filter-faculty"></select>
+              </div>
+              <div>
+                <label for="admin-programs-filter-status">Estado</label>
+                <select id="admin-programs-filter-status">
+                  <option value="active">Activos</option>
+                  <option value="archived">Archivados</option>
+                </select>
+              </div>
+            </div>
+            <p id="catalog-approval-warning" class="notice warn" role="status" hidden></p>
+            <div id="admin-programs-table-host" class="table-scroll" tabindex="0" role="region" aria-label="Tabla del catálogo de programas"></div>
+          </section>
+
+          <dialog id="program-request-modal" class="confirm-dialog program-dialog" aria-labelledby="program-request-title" hidden>
+            <div id="program-request-panel">
+              <p class="eyebrow step-label">Gobierno del catálogo · Doble autorización</p>
+              <h3 id="program-request-title">Solicitar nuevo programa académico</h3>
+               <p id="program-request-approver-warning" class="notice warn" hidden></p>
+               <p id="program-request-error" class="notice error" role="alert" hidden></p>
+              <form id="program-form" autocomplete="off" novalidate>
+                <input id="program-request-kind" type="hidden" name="kind" value="create">
+                <input id="program-request-program-id" type="hidden" name="programId" value="">
+                <input id="program-request-id" type="hidden" name="requestId" value="">
+                <div id="program-request-fields-box">
+                  <div class="form-grid">
+                    <div>
+                      <label for="program-level">Nivel académico</label>
+                      <select id="program-level" name="levelId" required></select>
+                    </div>
+                    <div>
+                      <label for="program-faculty">Facultad</label>
+                      <select id="program-faculty" name="facultyId" required></select>
+                    </div>
+                  </div>
+                  <label for="program-name">Nombre del programa</label>
+                  <input id="program-name" name="name" maxlength="180" required placeholder="Ej. Maestría en Analítica de Datos">
+                  <div id="program-dup-alert" class="notice warn" role="status" aria-live="polite" hidden></div>
+                  <div id="program-similar-confirm-box" class="panel" style="margin-top:.75rem; background:var(--surface);" hidden>
+                    <label style="display:flex;align-items:center;gap:.5rem;font-weight:400;margin-top:0;">
+                      <input id="program-similar-confirm" name="confirmSimilar" type="checkbox" style="width:1.15rem;height:1.15rem;min-height:0;">
+                      <span>Confirmo que corresponde a un programa académico distinto y no a un duplicado.</span>
+                    </label>
+                    <label for="program-similar-justification">Justificación de diferencia (mínimo 10 caracteres)</label>
+                    <textarea id="program-similar-justification" name="justification" rows="2" maxlength="500" placeholder="Explique por qué se trata de un programa diferente"></textarea>
+                  </div>
+                  <div class="form-grid-3">
+                    <div>
+                      <label for="program-snies">Código SNIES (opcional)</label>
+                      <input id="program-snies" name="snies" inputmode="numeric" pattern="[0-9]{4,12}" maxlength="12" placeholder="Ej. 109988">
+                    </div>
+                    <div>
+                      <label for="program-code">Código interno (opcional)</label>
+                      <input id="program-code" name="code" maxlength="64">
+                    </div>
+                    <div>
+                      <label for="program-campus">Campus (opcional)</label>
+                      <input id="program-campus" name="campus" maxlength="120">
+                    </div>
+                  </div>
+                </div>
+                <label for="program-request-reason">Justificación de la solicitud (obligatoria)</label>
+                <textarea id="program-request-reason" name="reason" rows="2" maxlength="500" required placeholder="Explique el motivo o acto administrativo que respalda esta solicitud"></textarea>
+                <div class="toolbar">
+                  <button id="program-request-submit" type="submit" class="accent">Enviar solicitud</button>
+                  <button id="program-request-cancel" type="button" class="secondary">Cancelar</button>
+                </div>
+              </form>
+            </div>
+          </dialog>
+        </div>
+
+        <div id="admin-model-panel" role="tabpanel" aria-labelledby="admin-subtab-model" hidden>
+          <section class="panel" aria-labelledby="admin-model-heading">
+            <div class="task-head">
+              <div>
+                <p class="eyebrow step-label">Administración · Modelo de evaluación</p>
+                <h2 id="admin-model-heading">Modelo de evaluación</h2>
+                <p id="model-summary-meta" class="meta-note"></p>
+                <p id="model-draft-targets-note" class="meta-note muted"></p>
+              </div>
+              <div class="toolbar" style="margin-top:0;">
+                <button id="btn-model-refresh" type="button" class="secondary">Actualizar</button>
+                <button id="btn-model-propagate-drafts" type="button" class="accent">Propagar a borradores activos</button>
+              </div>
+            </div>
+            <div id="model-propagate-targets" class="check-list" style="margin-top:.65rem;" hidden></div>
+          </section>
+
+          <section id="model-reconciliation-panel" class="panel notice warn" aria-labelledby="model-reconciliation-heading" hidden>
+            <h3 id="model-reconciliation-heading">Conciliación pendiente por actualización del catálogo base</h3>
+            <p class="muted">Los siguientes elementos fueron actualizados en el catálogo base después de un cambio administrativo. Decida cómo resolver cada caso sin sobrescribir cambios locales.</p>
+            <div id="model-reconciliation-list" class="task-list"></div>
+          </section>
+
+          <section id="model-macro-panel" class="panel" aria-labelledby="model-macro-heading">
+            <p class="eyebrow step-label">Sub-vista A · Macroestructuras de informe</p>
+            <h3 id="model-macro-heading">Aspectos de informe (Macroestructuras)</h3>
+            <p class="muted">Edite nombres, orientaciones, orden y disponibilidad de los aspectos evaluables de cada característica o criterio.</p>
+
+            <div class="form-grid-3" style="margin-top:.75rem;">
+              <div>
+                <label for="model-macro-select">Macroestructura</label>
+                <select id="model-macro-select"></select>
+              </div>
+              <div>
+                <label for="model-macro-factor">Factor / Condición</label>
+                <select id="model-macro-factor"></select>
+              </div>
+              <div>
+                <label for="model-macro-parent">Característica / Criterio</label>
+                <select id="model-macro-parent"></select>
+              </div>
+            </div>
+
+            <div id="model-macro-aspects-list" class="task-list"></div>
+
+            <div id="model-macro-edit-panel" class="panel" style="margin-top:.85rem; background:var(--surface);" hidden>
+              <h4 id="model-macro-edit-heading">Editar aspecto de informe</h4>
+              <form id="model-macro-edit-form" autocomplete="off">
+                <input type="hidden" name="nodeId">
+                <label for="model-macro-edit-title">Nombre del aspecto</label>
+                <input id="model-macro-edit-title" name="title" maxlength="200" required>
+                <label for="model-macro-edit-guidance">Orientación metodológica</label>
+                <textarea id="model-macro-edit-guidance" name="guidance" rows="3" maxlength="2000"></textarea>
+                <fieldset style="margin-top:.65rem; border:1px solid var(--line); padding:.65rem; background:var(--paper);">
+                  <legend>Áreas institucionales sugeridas</legend>
+                  <div id="model-macro-edit-areas" class="check-list"></div>
+                </fieldset>
+                <div class="toolbar">
+                  <button id="btn-macro-edit-save" type="submit">Guardar cambios del aspecto</button>
+                  <button id="btn-macro-edit-cancel" type="button" class="secondary">Cancelar</button>
+                </div>
+              </form>
+            </div>
+
+            <details id="model-macro-create-details" open style="margin-top:.85rem;">
+              <summary>Agregar nuevo aspecto en la característica seleccionada</summary>
+              <form id="model-macro-create-form" autocomplete="off">
+                <label for="model-macro-create-title">Nombre del nuevo aspecto</label>
+                <input id="model-macro-create-title" name="title" maxlength="200" required placeholder="Ej. Articulación del PEP con resultados de aprendizaje">
+                <label for="model-macro-create-guidance">Orientación metodológica (opcional)</label>
+                <textarea id="model-macro-create-guidance" name="guidance" rows="2" maxlength="2000"></textarea>
+                <fieldset style="margin-top:.65rem; border:1px solid var(--line); padding:.65rem; background:var(--paper);">
+                  <legend>Áreas institucionales sugeridas (opcional)</legend>
+                  <div id="model-macro-create-areas" class="check-list"></div>
+                </fieldset>
+                <button id="btn-macro-create-submit" type="submit">Agregar aspecto</button>
+              </form>
+            </details>
+          </section>
+
+          <section id="model-matrix-panel" class="panel" aria-labelledby="model-matrix-heading">
+            <p class="eyebrow step-label">Sub-vista B · Matriz institucional Acuerdo 01</p>
+            <h3 id="model-matrix-heading">Aspectos de la Matriz Acuerdo 01 (61+ aspectos)</h3>
+            <p class="muted">Los 61 aspectos oficiales del Acuerdo 01 están protegidos contra eliminación; puede editar su texto, áreas, recomendaciones y orden, o agregar nuevos aspectos por característica.</p>
+
+            <div class="form-grid" style="margin-top:.75rem;">
+              <div>
+                <label for="model-matrix-factor">Factor institucional</label>
+                <select id="model-matrix-factor"></select>
+              </div>
+              <div>
+                <label for="model-matrix-characteristic">Característica Acuerdo 01</label>
+                <select id="model-matrix-characteristic"></select>
+              </div>
+            </div>
+
+            <div id="model-matrix-aspects-list" class="task-list"></div>
+
+            <div id="model-matrix-edit-panel" class="panel" style="margin-top:.85rem; background:var(--surface);" hidden>
+              <h4 id="model-matrix-edit-heading">Editar aspecto de Matriz Acuerdo 01</h4>
+              <form id="model-matrix-edit-form" autocomplete="off">
+                <input type="hidden" name="aspectCode">
+                <label for="model-matrix-edit-text">Texto del aspecto</label>
+                <textarea id="model-matrix-edit-text" name="text" rows="3" maxlength="2000" required></textarea>
+                <div class="form-grid" style="margin-top:.65rem;">
+                  <fieldset style="border:1px solid var(--line); padding:.65rem; background:var(--paper);">
+                    <legend>Áreas líderes (L)</legend>
+                    <div id="model-matrix-edit-lead" class="check-list"></div>
+                  </fieldset>
+                  <fieldset style="border:1px solid var(--line); padding:.65rem; background:var(--paper);">
+                    <legend>Áreas de apoyo (A)</legend>
+                    <div id="model-matrix-edit-support" class="check-list"></div>
+                  </fieldset>
+                </div>
+                <fieldset style="margin-top:.65rem; border:1px solid var(--line); padding:.65rem; background:var(--paper);">
+                  <legend>Recomendaciones institucionales vinculadas</legend>
+                  <div id="model-matrix-edit-recs" class="check-list"></div>
+                </fieldset>
+                <div class="toolbar">
+                  <button id="btn-matrix-edit-save" type="submit">Guardar aspecto de matriz</button>
+                  <button id="btn-matrix-edit-cancel" type="button" class="secondary">Cancelar</button>
+                </div>
+              </form>
+            </div>
+
+            <details id="model-matrix-create-details" open style="margin-top:.85rem;">
+              <summary>Agregar nuevo aspecto a la característica seleccionada</summary>
+              <form id="model-matrix-create-form" autocomplete="off">
+                <label for="model-matrix-create-text">Texto del nuevo aspecto</label>
+                <textarea id="model-matrix-create-text" name="text" rows="2" maxlength="2000" required placeholder="Ej. Evaluación periódica de pertinencia curricular"></textarea>
+                <div class="form-grid" style="margin-top:.65rem;">
+                  <fieldset style="border:1px solid var(--line); padding:.65rem; background:var(--paper);">
+                    <legend>Áreas líderes (L)</legend>
+                    <div id="model-matrix-create-lead" class="check-list"></div>
+                  </fieldset>
+                  <fieldset style="border:1px solid var(--line); padding:.65rem; background:var(--paper);">
+                    <legend>Áreas de apoyo (A)</legend>
+                    <div id="model-matrix-create-support" class="check-list"></div>
+                  </fieldset>
+                </div>
+                <fieldset style="margin-top:.65rem; border:1px solid var(--line); padding:.65rem; background:var(--paper);">
+                  <legend>Recomendaciones institucionales vinculadas</legend>
+                  <div id="model-matrix-create-recs" class="check-list"></div>
+                </fieldset>
+                <button id="btn-matrix-create-submit" type="submit">Agregar aspecto a Matriz</button>
+              </form>
+            </details>
+          </section>
+
+          <section class="panel" aria-labelledby="model-history-heading">
+            <h3 id="model-history-heading">Historial de cambios del modelo de evaluación</h3>
+            <div id="model-history-list" class="table-scroll" style="margin-top:.65rem;"></div>
+          </section>
+        </div>
+
+        <div id="admin-approvals-panel" role="tabpanel" aria-labelledby="admin-subtab-approvals" hidden>
+          <section id="approvals-config-panel" class="panel" aria-labelledby="approvals-config-heading">
+            <p class="eyebrow step-label">Gobierno de doble autorización</p>
+            <h2 id="approvals-config-heading">Aprobadores autorizados de Planeación</h2>
+            <p id="approvers-summary-note" class="meta-note"></p>
+            <p id="approvals-non-owner-note" class="muted" hidden>
+              Solo el Propietario / Administrador principal puede designar o modificar la lista de aprobadores autorizados.
+            </p>
+            <form id="approvers-config-form" autocomplete="off" hidden>
+              <fieldset style="margin-top:.65rem; border:1px solid var(--line); padding:.65rem;">
+                <legend>Administradores institucionales elegibles (activos y verificados)</legend>
+                <div id="approvers-candidates-host" class="check-list"></div>
+              </fieldset>
+              <button id="btn-save-approvers" type="submit" class="accent">Guardar aprobadores autorizados</button>
+            </form>
+          </section>
+
+          <section class="panel" aria-labelledby="approvals-pending-heading">
+            <p class="eyebrow step-label">Cola de decisiones</p>
+            <h3 id="approvals-pending-heading">Solicitudes pendientes y devueltas para ajustes</h3>
+            <p class="muted">La autoaprobación está prohibida: toda solicitud requiere decisión de otro aprobador autorizado de Planeación.</p>
+            <div id="approvals-pending-list" class="task-list"></div>
+          </section>
+
+          <section class="panel" aria-labelledby="approvals-history-heading">
+            <p class="eyebrow step-label">Trazabilidad de decisiones</p>
+            <h3 id="approvals-history-heading">Historial de solicitudes resueltas</h3>
+            <div id="approvals-history-list" class="table-scroll" style="margin-top:.65rem;"></div>
+          </section>
+        </div>
+
+        <div id="admin-history-panel" role="tabpanel" aria-labelledby="admin-subtab-history" hidden>
+          <section class="panel" aria-labelledby="admin-history-heading">
+            <div class="task-head">
+              <div>
+                <p class="eyebrow step-label">Trazabilidad unificada</p>
+                <h2 id="admin-history-heading">Historial administrativo</h2>
+                <p class="muted">Movimientos consolidados de Usuarios y gobierno, Programas académicos y Modelo de evaluación.</p>
+              </div>
+              <button id="admin-history-refresh-btn" type="button" class="secondary">Actualizar historial</button>
+            </div>
+            <div class="form-grid" style="margin-top:.65rem;">
+              <div>
+                <label for="admin-history-module">Filtrar por módulo</label>
+                <select id="admin-history-module">
+                  <option value="all">Todos los módulos</option>
+                  <option value="users">Usuarios y gobierno</option>
+                  <option value="programs">Programas académicos</option>
+                  <option value="model">Modelo de evaluación</option>
+                </select>
+              </div>
+              <div>
+                <label for="admin-history-search">Buscar en historial</label>
+                <input id="admin-history-search" type="search" placeholder="Responsable, acción o detalle…">
+              </div>
+            </div>
+            <div id="admin-history-table-host" class="table-scroll" style="margin-top:.75rem;"></div>
+          </section>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+
+  <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-message">
+    <h2 id="confirm-dialog-title">Confirmar acción</h2>
+    <p id="confirm-dialog-message"></p>
+    <p id="confirm-dialog-impact" class="meta-note muted" hidden></p>
+    <div id="confirm-dialog-reason-wrap" hidden>
+      <label id="confirm-dialog-reason-label" for="confirm-dialog-reason">Motivo o justificación (obligatorio)</label>
+      <textarea id="confirm-dialog-reason" rows="2" maxlength="500" aria-describedby="confirm-dialog-reason-error" placeholder="Explique el motivo de esta acción"></textarea>
+      <p id="confirm-dialog-reason-error" class="notice error" hidden></p>
+    </div>
+    <div class="toolbar">
+      <button id="confirm-dialog-accept" type="button" class="accent">Confirmar</button>
+      <button id="confirm-dialog-cancel" type="button" class="secondary">Cancelar</button>
+    </div>
+  </dialog>
+
+  <footer class="shell footer">Universidad Cooperativa de Colombia <span>·</span> SIAC Autoevaluación</footer>
+  <?!= siacGmailIncludeClient_(); ?>
+</body>
+</html>

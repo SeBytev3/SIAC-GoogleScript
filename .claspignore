@@ -1,0 +1,5 @@
+# Patrones relativos a rootDir (src). No distribuir Node, pruebas ni insumos.
+**/**
+!appsscript.json
+!**/*.gs
+!**/*.html

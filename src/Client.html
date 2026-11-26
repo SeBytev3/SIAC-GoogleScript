@@ -1,0 +1,1746 @@
+<script>
+const SiacClient = (() => {
+  'use strict';
+  const unavailable = 'No fue posible comunicar con el servidor. Intente de nuevo.';
+  const isDemo = env => !env.google?.script?.run && ['http:', 'https:'].includes(env.location?.protocol) &&
+    ['127.0.0.1', 'localhost', '[::1]'].includes(env.location?.hostname);
+  const demoIdentityHeader = actor => ({ 'X-SIAC-Demo-Actor': actor });
+  const MiB = 1024 * 1024;
+  const documentTypes = Object.freeze({
+    pdf: 'application/pdf',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  });
+  const evidenceTypes = Object.freeze({
+    pdf: documentTypes.pdf, png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
+    docx: documentTypes.docx, xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const safeEvidenceTypes = new Set(Object.values(evidenceTypes));
+  const base64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const validLimit = (limit, ceiling) => Number.isSafeInteger(limit) && limit > 0 && limit <= ceiling;
+  const formatBytes = size => size % MiB === 0 ? `${size / MiB} MiB` : `${size} bytes`;
+
+  function workspaceProfile(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.version !== 1 || raw.mode !== 'workspace' ||
+        !['workflow', 'evidenceMetadata', 'evidenceBinary', 'docsExport'].every(key => typeof raw[key] === 'boolean') ||
+        !validLimit(raw.maxUploadBytes, MiB) || !validLimit(raw.maxDownloadBytes, MiB) || !validLimit(raw.maxExportBytes, 2 * MiB) ||
+        !Array.isArray(raw.uploadMimeTypes) || raw.uploadMimeTypes.length > safeEvidenceTypes.size ||
+        ![...raw.uploadMimeTypes].every(type => safeEvidenceTypes.has(type)) ||
+        new Set(raw.uploadMimeTypes).size !== raw.uploadMimeTypes.length ||
+        (raw.evidenceBinary && !raw.uploadMimeTypes.length)) return null;
+    return Object.freeze({
+      workflow: raw.workflow, evidenceMetadata: raw.evidenceMetadata, evidenceBinary: raw.evidenceBinary, docsExport: raw.docsExport,
+      maxUploadBytes: raw.maxUploadBytes, maxDownloadBytes: raw.maxDownloadBytes, maxExportBytes: raw.maxExportBytes,
+      uploadMimeTypes: Object.freeze([...raw.uploadMimeTypes]),
+    });
+  }
+
+  function unwrap(response) {
+    if (response?.ok === true) return response.data;
+    const error = new Error(typeof response?.error?.message === 'string' ? response.error.message : unavailable);
+    error.code = response?.error?.code;
+    throw error;
+  }
+
+  function createClient(env, currentDemoActor) {
+    const run = env.google?.script?.run;
+    return async function call(action, payload = {}, demoActor) {
+      if (!run && env.location && !isDemo(env)) throw new Error(unavailable);
+      if (!run && demoActor === undefined) demoActor = currentDemoActor();
+      let response;
+      try {
+        if (run) {
+          response = await new Promise((resolve, reject) => {
+            run.withSuccessHandler(resolve).withFailureHandler(reject).rpc(action, payload);
+          });
+        } else {
+          const request = await env.fetch('/api', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...demoIdentityHeader(demoActor) },
+            body: JSON.stringify({ action, payload }),
+          });
+          response = await request.json();
+        }
+      } catch {
+        throw new Error(unavailable);
+      }
+      return unwrap(response);
+    };
+  }
+
+  function createEvidenceClient(env, current) {
+    async function request(action, headers, body, actor = current()) {
+      if (!isDemo(env)) throw Object.assign(new Error('La custodia solo está habilitada en la demostración local.'), { code: 'FORBIDDEN' });
+      try {
+        return await env.fetch(`/api/evidence/${action}`, {
+          method: 'POST', headers: { ...headers, ...demoIdentityHeader(actor) }, body,
+        });
+      } catch {
+        throw new Error(unavailable);
+      }
+    }
+    async function readEnvelope(response) {
+      let data;
+      try { data = await response.json(); } catch { throw new Error(unavailable); }
+      return unwrap(data);
+    }
+    return {
+      async upload(file, payload, actor) {
+        const json = JSON.stringify({ ...payload, fileName: file.name });
+        const text = Array.from(new env.TextEncoder().encode(json), byte => String.fromCharCode(byte)).join('');
+        const header = env.btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        return readEnvelope(await request('upload', {
+          'X-SIAC-Evidence': header, 'Content-Type': file.type || 'application/octet-stream',
+        }, file, actor));
+      },
+      async download(payload) {
+        const response = await request('download', { 'Content-Type': 'application/json' }, JSON.stringify(payload));
+        const disposition = response.headers?.get('Content-Disposition') ?? '';
+        if (!response.ok) return readEnvelope(response);
+        if (!/^attachment(?:;|$)/i.test(disposition)) throw new Error('No se recibió un archivo adjunto válido.');
+        const encoded = /(?:^|;)\s*filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+        const simple = /(?:^|;)\s*filename="([^"]+)"/i.exec(disposition)?.[1];
+        let filename = simple ?? 'anexo-siac';
+        if (encoded) {
+          try { filename = decodeURIComponent(encoded); } catch { /* Use the safe fallback. */ }
+        }
+        return { filename: filename.replace(/[/\\\x00-\x1f\x7f]/g, '_'), blob: await response.blob() };
+      },
+    };
+  }
+
+  function validateUpload(file, profile) {
+    const max = profile?.maxUploadBytes ?? 8 * MiB;
+    if (!Number.isSafeInteger(file?.size) || file.size < 1 || file.size > max) {
+      throw Object.assign(new Error(`Seleccione un archivo no vacío de hasta ${formatBytes(max)}.`), { code: 'INVALID_INPUT' });
+    }
+    if (!profile) return;
+    if (typeof file.name !== 'string' || !file.name.trim() || file.name.length > 255 || /[/\\:\x00-\x1f\x7f\u2028\u2029]/.test(file.name)) {
+      throw Object.assign(new Error('El nombre del archivo no es válido.'), { code: 'INVALID_INPUT' });
+    }
+    const extension = /\.([a-z0-9]+)$/i.exec(file.name)?.[1].toLowerCase();
+    const declared = file.type;
+    const mimeType = declared && declared !== 'application/octet-stream' ? declared :
+      Object.hasOwn(evidenceTypes, extension) ? evidenceTypes[extension] : '';
+    if (!profile.uploadMimeTypes.includes(mimeType)) {
+      throw Object.assign(new Error('El tipo del archivo no está habilitado para la carga.'), { code: 'INVALID_INPUT' });
+    }
+    return mimeType;
+  }
+
+  function boundedAttachment(env, result, maxBytes, mimeTypes, requireByteLength = false) {
+    const invalid = () => new Error('No se recibió un archivo adjunto válido.');
+    const tooLarge = () => new Error('El archivo excede el límite de descarga.');
+    if (!result || typeof result.filename !== 'string' || !result.filename.trim() ||
+        !mimeTypes.has(result.mimeType) || typeof result.base64 !== 'string') throw invalid();
+    const { base64, byteLength } = result;
+    if (base64.length > 4 * Math.ceil(maxBytes / 3) || (Number.isSafeInteger(byteLength) && byteLength > maxBytes)) throw tooLarge();
+    if ((requireByteLength || byteLength !== undefined) && !validLimit(byteLength, maxBytes)) throw invalid();
+    if (!base64.length || base64.length % 4) throw invalid();
+    const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+    const rawLength = base64.length - padding;
+    const length = (base64.length / 4) * 3 - padding;
+    if (length > maxBytes) throw tooLarge();
+    if ((byteLength !== undefined && byteLength !== length) || /[^A-Za-z0-9+/]/.test(base64.slice(0, rawLength)) ||
+        (padding && (base64Alphabet.indexOf(base64[rawLength - 1]) & (padding === 2 ? 15 : 3)))) throw invalid();
+    const bytes = Uint8Array.from(env.atob(base64), char => char.charCodeAt(0));
+    if (bytes.length !== length) throw invalid();
+    const safeName = result.filename.replace(/[/\\:\x00-\x1f\x7f\u2028\u2029]/g, '_').trim();
+    const extensions = Object.keys(evidenceTypes).filter(ext => evidenceTypes[ext] === result.mimeType);
+    const filename = extensions.some(ext => safeName.toLowerCase().endsWith(`.${ext}`)) ?
+      safeName : `adjunto-siac.${extensions[0]}`;
+    return { filename, blob: new env.Blob([bytes], { type: result.mimeType }) };
+  }
+
+  function createWorkspaceEvidenceClient(env, call, getProfile) {
+    const available = () => {
+      const profile = getProfile();
+      if (!profile?.workflow || !profile.evidenceMetadata || !profile.evidenceBinary) {
+        throw Object.assign(new Error('La carga y descarga de archivos no están habilitadas.'), { code: 'FORBIDDEN' });
+      }
+      return profile;
+    };
+    return {
+      async upload(file, command) {
+        const profile = available();
+        const mimeType = validateUpload(file, profile);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (bytes.byteLength !== file.size || bytes.byteLength > profile.maxUploadBytes) {
+          throw Object.assign(new Error('No se pudo leer un archivo del tamaño indicado.'), { code: 'INVALID_INPUT' });
+        }
+        let text = '';
+        for (let offset = 0; offset < bytes.length; offset += 16384) {
+          text += String.fromCharCode(...bytes.subarray(offset, offset + 16384));
+        }
+        return call('evidenceUpload', { command, fileName: file.name, mimeType, base64: env.btoa(text) });
+      },
+      async download(payload) {
+        const profile = available();
+        const result = await call('evidenceDownload', payload);
+        return boundedAttachment(env, result, profile.maxDownloadBytes, safeEvidenceTypes, true);
+      },
+    };
+  }
+
+  const workflowCommand = (workflow, reportId, input = {}) => ({
+    reportId,
+    ...(workflow?.active ? { editionId: workflow.editionId, expectedRevision: workflow.revision } : {}),
+    ...input,
+  });
+  const uncertain = error => !error.code || ['INTERNAL', 'WRITE_UNCERTAIN', 'EVIDENCE_COMMIT_UNCERTAIN',
+    'COMMIT_UNCERTAIN', 'JOURNAL_COMMIT_UNCERTAIN'].includes(error.code);
+  const stableValue = value => Array.isArray(value) ? value.map(stableValue) : value && typeof value === 'object'
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stableValue(value[key])])) : value;
+  function workflowWriter(uuid) {
+    const awaiting = new Map();
+    return async (actor, action, payload, send, identity = '') => {
+      const key = JSON.stringify([actor, action, stableValue(payload), identity]);
+      const operationId = awaiting.get(key) ?? uuid();
+      try {
+        const receipt = await send({ ...payload, operationId });
+        awaiting.delete(key);
+        return receipt;
+      } catch (error) {
+        if (uncertain(error)) awaiting.set(key, operationId);
+        else awaiting.delete(key);
+        throw error;
+      }
+    };
+  }
+
+  function createUploadRecovery({ uuid, storage, crypto, upload, status, validateFile = () => {} }) {
+    const storageKey = 'siac3-pending-uploads';
+    const files = new Map();
+    let entries = [];
+    try {
+      const saved = JSON.parse(storage?.getItem(storageKey) || '[]');
+      if (Array.isArray(saved)) entries = saved.filter(entry =>
+        typeof entry?.actor === 'string' && typeof entry.command?.reportId === 'string' &&
+        typeof entry.command?.operationId === 'string' && Array.isArray(entry.command.sectionIds));
+    } catch { /* This tab can still recover while the page stays open. */ }
+
+    const find = (actor, reportId) => entries.find(entry => entry.actor === actor && entry.command.reportId === reportId);
+    const save = () => {
+      try { storage?.setItem(storageKey, JSON.stringify(entries)); } catch { /* Keep the in-memory record. */ }
+    };
+    function forget(entry) {
+      entries = entries.filter(item => item !== entry);
+      files.delete(entry.command.operationId);
+      save();
+    }
+    const blocked = message => Object.assign(new Error(message), { code: 'PENDING_UPLOAD' });
+    const retryable = (entry, workflow, writableSectionIds) => Boolean(entry && workflow?.active &&
+      workflow.editable && workflow.editionId === entry.command.editionId &&
+      workflow.revision === entry.command.expectedRevision && entry.command.sectionIds.every(id => writableSectionIds.includes(id)));
+
+    async function fingerprint(file) {
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
+      return JSON.stringify([file.name, file.type, Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('')]);
+    }
+    async function send(entry, file) {
+      const result = await upload(file, entry.command, entry.actor);
+      if (result?.committed !== true && result?.operationId !== entry.command.operationId) throw new Error(unavailable);
+      forget(entry);
+      return result;
+    }
+    async function check(actor, reportId) {
+      const entry = find(actor, reportId);
+      if (!entry) return null;
+      try {
+        const { operationId, editionId, expectedRevision } = entry.command;
+        const receipt = await status({ reportId, operationId, editionId, expectedRevision }, actor);
+        const committed = receipt?.committed === true;
+        const expired = receipt?.committed === false && receipt.expired === true;
+        if (!committed && !expired) throw new Error(unavailable);
+        forget(entry);
+        return committed ? { committed: true } : { committed: false, expired: true };
+      } catch (error) {
+        if (error.code === 'NOT_FOUND') return null;
+        throw error;
+      }
+    }
+    return {
+      pending: actor => entries.filter(entry => entry.actor === actor).map(({ command }) => ({
+        reportId: command.reportId, hasFile: files.has(command.operationId),
+      })),
+      has: (actor, reportId) => Boolean(find(actor, reportId)),
+      canRetry: (actor, reportId, workflow, writableSectionIds) => retryable(find(actor, reportId), workflow, writableSectionIds),
+      async start(actor, payload, file) {
+        const checkPending = () => {
+          if (find(actor, payload.reportId)) throw blocked('Consulte el acuse de la carga pendiente antes de iniciar otra en este informe.');
+        };
+        checkPending();
+        validateFile(file);
+        const identity = await fingerprint(file);
+        checkPending();
+        const entry = { actor, identity, command: JSON.parse(JSON.stringify({ ...payload, operationId: uuid() })) };
+        entries.push(entry);
+        files.set(entry.command.operationId, file);
+        save();
+        try {
+          return await send(entry, file);
+        } catch (error) {
+          if (!uncertain(error) && error.code !== 'EVIDENCE_UNAVAILABLE') forget(entry);
+          throw error;
+        }
+      },
+      check,
+      async retry(actor, reportId, readAccess, selectedFile) {
+        const entry = find(actor, reportId);
+        if (!entry) return null;
+        const receipt = await check(actor, reportId);
+        if (receipt) return receipt;
+        const { workflow, writableSectionIds } = await readAccess(reportId);
+        if (!retryable(entry, workflow, writableSectionIds)) {
+          throw blocked('La revisión o el acceso cambió. Consulte el acuse; no se reenviará el archivo.');
+        }
+        const file = files.get(entry.command.operationId) ?? selectedFile;
+        if (file) validateFile(file);
+        if (!file || await fingerprint(file) !== entry.identity) {
+          throw Object.assign(new Error('Seleccione el mismo archivo original para reintentar.'), { code: 'INVALID_INPUT' });
+        }
+        return send(entry, file);
+      },
+    };
+  }
+
+  function workflowReviewerChoices(workflow) {
+    return (workflow?.canActivate && !workflow.active ? workflow.reviewerCandidates ?? [] : [])
+      .map(email => ({ value: email, label: email }));
+  }
+
+  function evidenceAttachmentTargets(item, version, writableSectionIds) {
+    if (!version.currentSectionIds.length) return [];
+    const occupied = new Set(item.versions.flatMap(candidate => candidate.currentSectionIds));
+    return writableSectionIds.filter(id => !occupied.has(id));
+  }
+
+  function evidenceAttachmentCommand(workflow, reportId, item, version, sectionIds, targetIds) {
+    if (!sectionIds.length || new Set(sectionIds).size !== sectionIds.length || sectionIds.some(id => !targetIds.includes(id))) {
+      throw Object.assign(new Error('Marque al menos una sección destino disponible.'), { code: 'INVALID_INPUT' });
+    }
+    return workflowCommand(workflow, reportId, {
+      evidenceId: item.evidenceId, versionId: version.versionId, sectionIds: [...sectionIds].sort(),
+    });
+  }
+
+  const assignedPeople = section => section?.assignees ?? (section?.assignee ? [section.assignee] : []);
+  const canInspect = (workflow, actor) => actor?.role === 'coordinator' || workflow.reviewerEmail === actor?.email;
+  function editionView(workflow, actor, picked = '') {
+    const editionId = picked || workflow.editionId;
+    const review = workflow.reviewerEmail === actor?.email;
+    const frozen = workflow.editions.find(item => item.editionId === editionId);
+    const inspect = canInspect(workflow, actor);
+    const showLive = !picked && !review && (workflow.editable || !inspect);
+    return { showLive, snapshotId: !showLive && inspect && frozen?.submittedAt ? editionId : null, editionId };
+  }
+
+  function editorOverlay({ baselineText, text, baseline, materials, templates }, savedField) {
+    return {
+      ...(savedField !== 'text' && text !== baselineText ? { text } : {}),
+      tables: savedField === 'materials' ? [] : templates
+        .map((table, index) => [table.id, materials.tables[index], index])
+        .filter(([, value, index]) => value !== baseline.tables[index]).map(([id, value]) => [id, value]),
+      ...(savedField !== 'materials' && materials.references !== baseline.references ? { references: materials.references } : {}),
+    };
+  }
+
+  const genericHeader = header => /^Columna \d+$/i.test(header);
+  const displayHeader = header => genericHeader(header) ? `${header} — no identificada` : header;
+  const mergedCellsNote = 'Las celdas combinadas se presentan aplanadas; la posición se conserva cuando no hay cabecera individual verificable.';
+  const evidenceLabel = item => `${item.title} (versión ${item.versionId})`;
+
+  function editionText(model) {
+    const headings = new Map(model.sections.map(section => [section.id, section.heading]));
+    const evidence = new Map((model.evidenceIndex ?? []).map(item => [`${item.evidenceId}:${item.versionId}`, item]));
+    const status = model.status?.includes(model.notice) ? model.status : [model.notice, model.editionState].filter(Boolean).join(' · ');
+    return [
+      status, model.title, `Programa: ${model.program ?? ''}`, `Macroestructura: ${model.macrostructure ?? ''}`,
+      `Versión documental: ${model.documentYear ?? ''}`, `Año del informe: ${model.reportYear ?? ''}`,
+      `Periodo: ${model.period ?? ''}`, `Fuente: ${model.source ?? ''}`,
+      `Edición: ${model.editionId}`, `Estado de la edición: ${model.editionState}`,
+      `Pendientes: ${model.sections.filter(section => section.incomplete).length} sección(es) con contenido o tablas incompletos`,
+      ...model.sections.map(section => [
+        '', section.heading, section.responsible && `Responsable: ${section.responsible}`,
+        section.dueDate && `Fecha límite: ${section.dueDate}`, section.content || '[Sin diligenciar]',
+        ...(section.tables ?? []).flatMap(table => [
+          table.title, table.headers.map(displayHeader).join(' | '),
+          table.headers.some(genericHeader) ? `Contexto: ${section.heading} · ${table.title}. Limitación: ${mergedCellsNote}` : '',
+          materialRowsText(table.rows), !table.rows.length ? '[Sin filas diligenciadas]' : table.incomplete ? '[Tabla incompleta]' : '',
+        ]).filter(Boolean),
+        ...(section.references ?? []).map(({ title }) => `Referencia: ${title}`),
+        ...(section.evidenceReferences ?? []).map(ref => evidence.get(`${ref.evidenceId}:${ref.versionId}`))
+          .filter(Boolean).map(item => `Referencia: ${evidenceLabel(item)}`),
+      ].filter(value => value != null && value !== false).join('\n')),
+      '', 'Índice de anexos',
+      ...([...evidence.values()].map(item => `${evidenceLabel(item)} — ${item.sectionIds.map(id => headings.get(id) ?? id).join(' · ')}`)),
+      ...(evidence.size ? [] : ['[Sin anexos vinculados]']),
+    ].join('\n');
+  }
+
+  function reportCreator(call, id) {
+    let pending;
+    return async function create(payload) {
+      const normalized = Object.fromEntries(Object.entries(payload).map(([key, value]) => [
+        key, typeof value === 'string' ? value.trim() : value,
+      ]));
+      const preview = JSON.stringify(normalized, Object.keys(payload).sort());
+      if (pending?.preview !== preview) pending = { preview, requestId: id() };
+      const report = await call('createReport', { ...payload, requestId: pending.requestId });
+      pending = undefined;
+      return report;
+    };
+  }
+
+  const kindLabels = {
+    chapter: 'Capítulo', section: 'Sección', condition: 'Condición', criterion: 'Criterio',
+    factor: 'Factor', characteristic: 'Característica', aspect: 'Aspecto',
+  };
+  const searchable = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  function filterPrograms(programs, query) {
+    const tokens = searchable(query).trim().split(/\s+/).filter(Boolean);
+    return programs.filter(program => {
+      const text = searchable(program.name);
+      return tokens.every(token => text.includes(token));
+    });
+  }
+
+  function macroDetails(macro) {
+    const application = macro.applicationStatus === 'unconfirmed' ? 'sin confirmar' : 'no registrado';
+    const validity = macro.validity === null ? 'sin confirmar' : 'no registrada';
+    return [
+      `Versión documental: ${macro.year ?? 'no registrada'}`, `Vigencia: ${validity}`,
+      `Estado de aplicación: ${application}`, macro.sectionCount ? `${macro.sectionCount} secciones` : '',
+      `Fuente: ${macro.source ?? 'no registrada'}`,
+      macro.normativeReference,
+    ].filter(Boolean).join(' · ');
+  }
+
+  function reportTiming(report) {
+    return `Año del informe: ${report.reportYear ?? 'no registrado'} · Periodo de evaluación: ${report.period}`;
+  }
+
+  const materialEscape = value => value.replace(/\\/g, '\\\\').replace(/\|/g, '\\|')
+    .replace(/\r/g, '\\r').replace(/\n/g, '\\n').replace(/\t/g, '\\t')
+    .replace(/^ +| +$/g, spaces => '\\s'.repeat(spaces.length));
+
+  function pipeFields(line) {
+    const fields = [''];
+    const escapes = { '|': '|', '\\': '\\', n: '\n', r: '\r', t: '\t', s: ' ', e: '' };
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '|') fields.push('');
+      else if (ch === '\\' && Object.hasOwn(escapes, line[i + 1])) fields[fields.length - 1] += ch + line[++i];
+      else fields[fields.length - 1] += ch;
+    }
+    return fields.map(field => field.replace(/^ +| +$/g, '').replace(/\\([\\|nrtse])/g, (_, key) => escapes[key]));
+  }
+
+  function materialRows(raw, width) {
+    return raw.split(/\r?\n/).map((line, index) => ({ line, index })).filter(row => /[^ ]/.test(row.line)).map(({ line, index }) => {
+      const fields = line.includes('\t') ? line.split('\t') : pipeFields(line);
+      if (fields.length !== width) throw new Error(`La fila ${index + 1} debe tener ${width} columnas.`);
+      return fields;
+    });
+  }
+
+  function materialRowsText(rows) {
+    return rows.map(row => row.length === 1 && row[0] === '' ? '\\e' : row.map(materialEscape).join(' | ')).join('\n');
+  }
+
+  function materialReferences(raw) {
+    return raw.split(/\r?\n/).filter(line => line.trim()).map(line => {
+      const [title, url, ...rest] = pipeFields(line);
+      if (!title || rest.length || (url !== undefined && !url)) {
+        throw new Error('Escriba un título y, opcionalmente, un enlace HTTPS por referencia.');
+      }
+      return url ? { title, url } : { title };
+    });
+  }
+
+  function sectionIndex(sections, query) {
+    const items = new Map();
+    const siblings = new Map();
+    const match = searchable(query.trim());
+    for (const section of sections) {
+      const parent = items.get(section.parentId);
+      const key = parent ? parent.section.id : null;
+      const position = (siblings.get(key) ?? 0) + 1;
+      siblings.set(key, position);
+      items.set(section.id, {
+        section, depth: section.number ? section.number.split('.').length - 1 : parent ? parent.depth + 1 : 0,
+        number: section.documentNumber ?? section.number ?? (parent ? `${parent.number}.${position}` : String(position)),
+        path: section.path ?? (parent ? [parent.path, parent.section.title].filter(Boolean).join(' › ') : ''),
+      });
+    }
+    return [...items.values()].filter(item => {
+      const { section, path } = item;
+      return searchable([item.number, path, kindLabels[section.kind], section.title].join(' ')).includes(match);
+    });
+  }
+
+  function mount(env, doc) {
+    const $ = id => doc.getElementById(id);
+    const demo = isDemo(env);
+    const demoActor = $('demo-actor');
+    const call = createClient(env, () => demoActor.value);
+    const evidenceClient = demo ? createEvidenceClient(env, () => demoActor.value) :
+      createWorkspaceEvidenceClient(env, call, () => state.profile);
+    const write = workflowWriter(() => env.crypto.randomUUID());
+    let uploadStorage;
+    if (demo) {
+      try { uploadStorage = env.sessionStorage; } catch { /* Storage can be unavailable in the browser. */ }
+    }
+    const uploads = createUploadRecovery({
+      uuid: () => env.crypto.randomUUID(), storage: uploadStorage, crypto: env.crypto, upload: evidenceClient.upload,
+      status: (payload, actor) => call('evidenceOperationStatus', payload, actor),
+      validateFile: file => validateUpload(file, state.profile),
+    });
+    const makeReportCreator = () => reportCreator(call, () => env.crypto.randomUUID());
+    let createReport = makeReportCreator();
+    const state = {
+      data: null, profile: null, active: null, selectedId: '', draft: '', draftFilename: '', recovery: null,
+      materialsBaseline: '', busy: false, demoActor: demoActor.value, workflow: null, selectedEdition: '',
+      snapshot: null, replacement: null, attachment: null, needsReload: false, retainedLocal: false, incompatible: false,
+    };
+    const isCoordinator = () => state.data?.actor.role === 'coordinator';
+    const workflowEnabled = () => demo || state.profile?.workflow === true;
+    const evidenceMetadataEnabled = () => demo || (workflowEnabled() && state.profile.evidenceMetadata);
+    const evidenceBinaryEnabled = () => demo || (evidenceMetadataEnabled() && state.profile.evidenceBinary);
+    const pendingUpload = () => uploads.has(state.data?.actor.email, state.active?.report.id);
+    const activeSection = () => state.active?.sections.find(section => section.id === state.selectedId);
+    const workflowActive = () => Boolean(state.workflow?.active);
+    const editingView = () => !workflowActive() || editionView(state.workflow, state.data.actor, state.selectedEdition).showLive;
+    const canSeeDocumentActions = () => Boolean(state.active && (workflowActive() ? state.workflow.canExport : isCoordinator()));
+    // In Workspace, the same edition ID exports the frozen submission when one exists.
+    const mustSelectFixedSubmission = () => Boolean(state.profile && workflowActive() && editingView() &&
+      state.workflow.editions.some(edition => edition.editionId === state.workflow.editionId && edition.submittedAt));
+    const canGenerateDocument = () => canSeeDocumentActions() && !mustSelectFixedSubmission();
+    const canExportDocument = () => canGenerateDocument() && (!state.profile || (workflowActive() && state.profile.docsExport));
+    const editable = () => assignedPeople(activeSection()).includes(state.data?.actor.email) &&
+      (!workflowActive() || (state.workflow.editable && editingView()));
+    const textDirty = () => (editable() || state.recovery || state.retainedLocal) && $('content').value !== (activeSection()?.content ?? '');
+    const materialsDirty = () => (editable() || state.recovery || state.retainedLocal) && JSON.stringify(materialInputs()) !== state.materialsBaseline;
+    const dirty = () => textDirty() || materialsDirty();
+    const mayLeave = () => !dirty() || env.confirm('Hay cambios sin guardar. ¿Desea descartarlos?');
+
+    function setStatus(message) { $('status').textContent = message; }
+    function setError(message = '') {
+      $('error').textContent = message;
+      $('error').hidden = !message;
+    }
+    function updateControls() {
+      for (const control of doc.querySelectorAll('button, input, select, textarea')) control.disabled = state.busy || state.incompatible;
+      $('refresh').disabled = state.busy;
+      $('refresh-capabilities').disabled = state.busy;
+      if (state.incompatible) return;
+      $('create-report').disabled = state.busy || $('report-program').options.length <= 1;
+      $('open-report').disabled = state.busy || !state.data?.reports.length;
+      $('save-content').disabled = state.busy || !editable() || Boolean(state.recovery) || state.needsReload || !textDirty();
+      $('save-materials').disabled = state.busy || !editable() || Boolean(state.recovery) || state.needsReload || !materialsDirty();
+      $('assignment-form').querySelector('button[type="submit"]').disabled = state.busy || Boolean(state.recovery);
+      $('workflow-activate').querySelector('button[type="submit"]').disabled = state.busy || state.needsReload ||
+        $('workflow-reviewer').options.length < 2;
+      $('workflow-assignment').querySelector('button[type="submit"]').disabled = state.busy || Boolean(state.recovery) || state.needsReload;
+      $('workflow-transition').querySelector('button[type="submit"]').disabled = state.busy || Boolean(state.recovery) || state.needsReload;
+      $('generate-draft').disabled = state.busy || !canGenerateDocument();
+      for (const format of Object.keys(documentTypes)) $(`export-${format}`).disabled = state.busy || !canExportDocument();
+      const note = $('export-note');
+      note.hidden = !canSeeDocumentActions() || canExportDocument();
+      const message = mustSelectFixedSubmission()
+        ? 'Seleccione el envío fijo en «Vista de la edición» para generar o descargar el documento. Las correcciones de la vista de trabajo no se incluyen hasta reenviar el informe.'
+        : 'Word y PDF no están habilitados para esta vista. Puede generar el TXT.';
+      if (note.textContent !== message) note.textContent = message;
+      const evidenceBusy = state.busy || Boolean(state.recovery) || state.needsReload || pendingUpload();
+      $('evidence-form').querySelector('button[type="submit"]').disabled = evidenceBusy || !evidenceBinaryEnabled();
+      $('evidence-attach-submit').disabled = evidenceBusy || !canWriteEvidence();
+      for (const button of $('evidence-results').querySelectorAll('button[data-evidence-write]')) button.disabled = evidenceBusy;
+      $('evidence-pending-note').hidden = !pendingUpload();
+      $('retry-revision').hidden = !state.recovery?.retry;
+      if (state.recovery?.retry) $('retry-revision').disabled = state.busy || !state.recovery.retry.matches();
+    }
+
+    async function transaction(work, sectionWrite = false, allowIncompatible = false) {
+      if (state.busy || (state.incompatible && !allowIncompatible)) return;
+      state.busy = true;
+      setError();
+      setStatus('Procesando…');
+      updateControls();
+      try {
+        setStatus(await work() ?? '');
+      } catch (error) {
+        setStatus('');
+        setError(error.message);
+        if (sectionWrite && activeSection() && (uncertain(error) || error.code === 'CONFLICT')) {
+          showRecovery(uncertain(error) ? error.retry : null, error.savedField);
+        } else if (workflowEnabled() && error.code === 'CONFLICT' && state.workflow) {
+          state.needsReload = true;
+        }
+      } finally {
+        state.busy = false;
+        showUploadRecovery();
+        updateControls();
+      }
+    }
+
+    function choices(select, items, label, value = select.value) {
+      select.replaceChildren();
+      const placeholder = new Option(label, '');
+      select.append(placeholder);
+      for (const item of items) select.append(new Option(item.label, item.value));
+      select.value = items.some(item => item.value === value) ? value : '';
+    }
+
+    function showCatalog() {
+      const { actor, macrostructures, reports } = state.data;
+      const role = isCoordinator() ? 'Coordinación' : demo && actor.email === 'revisor@example.test' ? 'Revisor de prueba' : 'Responsable';
+      const labels = state.profile ? ['Google Workspace', isCoordinator() && role, actor.email] : [role, actor.email];
+      $('session-label').textContent = labels.filter(Boolean).join(' · ');
+      $('setup').hidden = !isCoordinator();
+      $('workspace').hidden = false;
+      showPrograms();
+      choices($('report-macro'), macrostructures.map(m => ({
+        value: m.id, label: m.title,
+      })), 'Seleccione una macroestructura');
+      showMacroNote();
+      choices($('open-report'), reports.map(r => ({
+        value: r.id, label: [r.title, r.reportYear && `Informe ${r.reportYear}`, r.period].filter(Boolean).join(' · '),
+      })), reports.length ? 'Seleccione un informe' : 'No hay informes disponibles', state.active?.report.id ?? '');
+      $('document-actions').hidden = !isCoordinator();
+    }
+
+    function acceptCatalog(data, syncing = false) {
+      const profile = demo ? null : workspaceProfile(data.capabilities);
+      if (!demo && Object.hasOwn(data, 'capabilities') && !profile) {
+        resetWorkflow();
+        replaceReport(null);
+        state.data = null;
+        state.profile = null;
+        state.incompatible = true;
+        $('workspace').hidden = true;
+        $('capabilities-recovery').hidden = false;
+        $('session-label').textContent = 'Perfil de Workspace incompatible';
+        return false;
+      }
+      if (syncing && !demo && state.active && (data.actor.email !== state.data.actor.email || data.actor.role !== state.data.actor.role ||
+          JSON.stringify(profile) !== JSON.stringify(state.profile))) {
+        resetWorkflow();
+        replaceReport(null);
+        setError('La sesión o las funciones disponibles cambiaron. Abra el informe de nuevo.');
+      }
+      state.data = data;
+      state.profile = profile;
+      state.incompatible = false;
+      $('capabilities-recovery').hidden = true;
+      showCatalog();
+      return true;
+    }
+
+    function showPrograms(selectedId) {
+      if (!state.data) return;
+      const programs = state.data.programs;
+      const matches = filterPrograms(programs, $('program-search').value);
+      const label = matches.length ? 'Seleccione un programa' : 'No hay programas disponibles';
+      choices($('report-program'), matches.map(p => ({ value: p.id, label: p.name })), label, selectedId);
+      $('program-count').textContent = `${matches.length} de ${programs.length} programas`;
+    }
+
+    function showMacroNote() {
+      if (!state.data) return;
+      const macro = state.data.macrostructures.find(m => m.id === $('report-macro').value);
+      $('macro-note').textContent = macro ? macroDetails(macro) : 'Elija la macroestructura para este informe.';
+    }
+
+    function showIndex() {
+      const sections = state.active?.sections ?? [];
+      const items = sectionIndex(sections, $('section-search').value);
+      $('section-count').textContent = `${items.length} de ${sections.length} secciones visibles`;
+      $('no-sections').hidden = items.length !== 0;
+      const list = doc.createDocumentFragment();
+      for (const { section, number, depth, path } of items) {
+        const li = doc.createElement('li');
+        li.className = `depth-${Math.min(depth, 5)}`;
+        const button = doc.createElement('button');
+        button.type = 'button';
+        button.dataset.section = section.id;
+        if (path) button.title = path;
+        if (section.id === state.selectedId) button.setAttribute('aria-current', 'true');
+        const prefix = doc.createElement('small');
+        const label = doc.createElement('span');
+        prefix.textContent = number;
+        prefix.setAttribute('aria-hidden', 'true');
+        label.textContent = section.title;
+        if (path && !isCoordinator()) {
+          const breadcrumb = doc.createElement('small');
+          breadcrumb.className = 'breadcrumb';
+          breadcrumb.textContent = path;
+          label.append(breadcrumb);
+        }
+        button.append(prefix, label);
+        li.append(button);
+        list.append(li);
+      }
+      $('sections').replaceChildren(list);
+    }
+
+    function showSection() {
+      const section = activeSection();
+      state.retainedLocal = false;
+      $('choose-section').hidden = Boolean(section);
+      $('section-detail').hidden = !section;
+      $('content').value = section?.content ?? '';
+      if (!section) {
+        $('guidance').textContent = '';
+        $('material-tables').replaceChildren();
+        $('material-references').value = '';
+        $('assignment-state').textContent = '';
+        return;
+      }
+      const { path } = sectionIndex(state.active.sections, '').find(item => item.section.id === section.id);
+      $('section-path').textContent = path || kindLabels[section.kind] || 'Sección';
+      $('section-title').textContent = section.title;
+      const assigned = assignedPeople(section);
+      $('assignment-state').textContent = assigned.length
+        ? `${assigned.length > 1 ? 'Responsables' : 'Responsable'}: ${assigned.join(', ')}${section.dueDate ? ` · Fecha límite: ${section.dueDate}` : ''}`
+        : 'Sin responsable asignado';
+      $('guide').hidden = !section.guidance;
+      $('guide').open = false;
+      $('guidance').textContent = section.guidance ?? '';
+      $('assignment-form').hidden = !isCoordinator() || workflowActive();
+      choices($('assignee'), (state.data.assignees ?? []).map(email => ({ value: email, label: email })), 'Seleccione un responsable', section.assignee);
+      $('due-date').value = section.dueDate ?? '';
+      $('workflow-assignment').hidden = !workflowActive() || !state.workflow.canAssign || !editingView();
+      if (!$('workflow-assignment').hidden) {
+        checkboxes($('workflow-assignees'), [...new Set([...state.data.assignees, ...assigned])].map(email => [email, email]), assigned);
+        $('workflow-due').value = section.dueDate ?? '';
+      }
+      $('content').readOnly = !editable();
+      $('save-content').hidden = !editable();
+      $('edit-note').textContent = editable()
+        ? (demo ? 'Use solo datos ficticios. Máximo: 6.000 caracteres.' : 'Solo se incorpora al borrador el contenido guardado. Máximo: 6.000 caracteres.')
+        : workflowActive() ? 'La edición o la asignación actual no permite escribir.' : 'Solo la persona asignada puede guardar contenido.';
+      showMaterials(section);
+    }
+
+    function materialInputs() {
+      return {
+        tables: [...$('material-tables').querySelectorAll('textarea')].map(item => item.value),
+        references: $('material-references').value,
+      };
+    }
+
+    function showMaterials(section) {
+      const host = $('material-tables');
+      const canEdit = editable();
+      host.replaceChildren();
+      const saved = new Map((section.tables ?? []).map(table => [table.templateId, table.rows]));
+      for (const table of section.tableTemplates ?? []) {
+        const block = doc.createElement('details');
+        block.className = 'material-table';
+        const summary = doc.createElement('summary');
+        summary.textContent = table.title;
+        const caption = doc.createElement('p');
+        caption.className = 'material-columns muted';
+        caption.id = `columns-${table.id}`;
+        caption.textContent = `Columnas: ${table.headers.map(workflowActive() ? displayHeader : header => header).join(' · ')}${
+          workflowActive() && table.headers.some(genericHeader) ? `. ${mergedCellsNote}` : ''}`;
+        const input = doc.createElement('textarea');
+        input.setAttribute('aria-label', `Filas de ${table.title}`);
+        input.setAttribute('aria-describedby', caption.id);
+        input.rows = 3;
+        input.readOnly = !canEdit;
+        input.value = materialRowsText(saved.get(table.id) ?? []);
+        block.append(summary, caption, input);
+        host.append(block);
+      }
+      $('material-references').readOnly = !canEdit;
+      $('material-references').value = (section.references ?? []).map(reference =>
+        [reference.title, reference.url].filter(Boolean).map(materialEscape).join(' | ')
+      ).join('\n');
+      $('save-materials').hidden = !canEdit;
+      state.materialsBaseline = JSON.stringify(materialInputs());
+    }
+
+    function clearDraft() {
+      state.draft = '';
+      state.draftFilename = '';
+      $('draft-text').textContent = '';
+      $('draft-space').hidden = true;
+    }
+
+    function replaceReport(result, selected = '') {
+      state.active = result;
+      state.selectedId = selected;
+      $('report-space').hidden = !result;
+      $('section-search').value = '';
+      clearRecovery();
+      clearDraft();
+      showSection();
+      showIndex();
+      if (result) {
+        const r = result.report;
+        const program = state.data.programs.find(p => p.id === r.programId);
+        const macro = r.macrostructure ?? {};
+        $('active-report').textContent = r.title;
+        $('report-context').textContent = [program?.name, macro.title].filter(Boolean).join(' · ');
+        $('report-timing').textContent = reportTiming(r);
+        $('report-macro-details').textContent = macroDetails(macro);
+      } else {
+        $('active-report').textContent = '';
+        $('report-context').textContent = '';
+        $('report-timing').textContent = '';
+        $('report-macro-details').textContent = '';
+      }
+    }
+
+    function resetWorkflow() {
+      state.workflow = null;
+      state.selectedEdition = '';
+      state.snapshot = null;
+      state.replacement = null;
+      state.needsReload = false;
+      if (!demo) $('workflow-reviewer').value = '';
+      $('workflow-observation').value = '';
+      $('evidence-query').value = '';
+      $('evidence-form').reset();
+      clearEvidenceAttachment();
+      $('workflow-space').hidden = true;
+      $('evidence-space').hidden = true;
+      $('evidence-writer').open = false;
+      $('workflow-snapshot-content').replaceChildren();
+      $('evidence-results').replaceChildren();
+      $('evidence-status').textContent = '';
+      $('work-grid').hidden = false;
+    }
+
+    async function readReport(reportId, actor) {
+      const workflow = workflowEnabled() ? await call('workflowGet', { reportId }, actor) : null;
+      const result = await call('getReport', { reportId }, actor);
+      return { result, workflow };
+    }
+
+    async function loadReport(reportId, selected = '') {
+      const { result, workflow } = await readReport(reportId);
+      state.workflow = workflow;
+      replaceReport(result, result.sections.some(s => s.id === selected) ? selected : '');
+      await showWorkflow();
+    }
+
+    async function openReport(id) {
+      resetWorkflow();
+      replaceReport(null);
+      if (!id) return;
+      try {
+        await loadReport(id);
+      } catch (error) {
+        $('open-report').value = '';
+        throw error;
+      }
+    }
+
+    async function refresh(retainSelection = false) {
+      const reportId = retainSelection ? state.active?.report.id : '';
+      const sectionId = retainSelection ? state.selectedId : '';
+      resetWorkflow();
+      replaceReport(null);
+      state.data = null;
+      state.profile = null;
+      $('workspace').hidden = true;
+      $('session-label').textContent = 'Cargando sesión…';
+      let data;
+      try {
+        data = await call('list');
+      } catch (error) {
+        $('session-label').textContent = 'Sesión no disponible';
+        throw error;
+      }
+      if (!acceptCatalog(data)) return false;
+      if (state.data.reports.some(r => r.id === reportId)) {
+        await loadReport(reportId, sectionId);
+        $('open-report').value = reportId;
+      }
+      return true;
+    }
+
+    const actionNames = {
+      workflowActivate: 'Activación provisional', workflowAssign: 'Asignación de responsables', assignSection: 'Asignación',
+      assignment: 'Asignación', overdue: 'Fecha límite vencida', saveContent: 'Guardado de texto',
+      saveMaterials: 'Guardado de tablas y referencias', evidenceBlob: 'Versión de archivo', evidenceLink: 'Versión de evidencia',
+      evidenceAttach: 'Vínculo de versión existente',
+      submit: 'Enviar a revisión', return: 'Devolver con observación', validate: 'Validar envío',
+      approve: 'Aprobar edición', consolidate: 'Consolidar edición', correct: 'Abrir corrección',
+    };
+    const actionLabel = action => !demo && action === 'approve' ? 'Aprobar edición de prueba' : actionNames[action];
+    const sectionLabels = () => state.profile && state.snapshot && !editingView()
+      ? new Map(state.snapshot.sections.map(section => [section.id, section.heading]))
+      : new Map(sectionIndex(state.active.sections, '').map(({ section, number }) => [
+        section.id, [number, section.title].filter(Boolean).join(' · '),
+      ]));
+    function element(tag, text, className) {
+      const node = doc.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      if (className) node.className = className;
+      return node;
+    }
+    function fillList(id, lines, empty) {
+      $(id).replaceChildren(...(lines.length ? lines : [empty]).map(line => element('li', line)));
+    }
+    const checked = id => [...$(id).querySelectorAll('input:checked')].map(input => input.value);
+    function checkboxes(host, options, selected) {
+      const selection = new Set(selected);
+      host.replaceChildren(...options.map(([value, title]) => {
+        const input = element('input');
+        input.type = 'checkbox';
+        input.value = value;
+        input.checked = selection.has(value);
+        const label = element('label');
+        label.append(input, element('span', title));
+        return label;
+      }));
+    }
+
+    function showProgress() {
+      const labels = sectionLabels();
+      const pending = state.active.sections.flatMap(section => {
+        const gaps = [];
+        if (!assignedPeople(section).length) gaps.push('sin responsable');
+        if (!section.content?.trim()) gaps.push('sin texto');
+        if (section.tableTemplates?.some(template => {
+          const rows = section.tables?.find(table => table.templateId === template.id)?.rows;
+          return !rows?.length || rows.some(row => row.some(cell => !cell.trim()));
+        })) gaps.push('tablas pendientes');
+        return gaps.length ? [`${labels.get(section.id)} — ${gaps.join(', ')}`] : [];
+      });
+      $('workflow-progress-count').textContent = `${state.active.sections.length - pending.length} de ${state.active.sections.length} completas por asignación, texto y tablas. Es un seguimiento orientativo, no la regla para enviar.`;
+      fillList('workflow-pending', pending, 'No hay pendientes de asignación, texto o tablas.');
+    }
+
+    function snapshotTable(table) {
+      const wrapper = element('div', undefined, 'snapshot-table');
+      const grid = element('table');
+      const header = grid.createTHead().insertRow();
+      for (const text of table.headers) {
+        const th = element('th', displayHeader(text));
+        th.scope = 'col';
+        header.append(th);
+      }
+      const body = grid.createTBody();
+      for (const row of table.rows) {
+        const tr = body.insertRow();
+        for (const text of row) tr.append(element('td', text));
+      }
+      grid.createCaption().textContent = table.title;
+      wrapper.tabIndex = 0;
+      wrapper.setAttribute('role', 'region');
+      wrapper.setAttribute('aria-label', table.title || 'Tabla del envío');
+      wrapper.append(grid);
+      if (table.headers.some(genericHeader)) wrapper.append(element('p', mergedCellsNote, 'muted'));
+      if (table.incomplete) wrapper.append(element('p', 'Tabla incompleta.', 'muted'));
+      return wrapper;
+    }
+
+    function showSnapshot(model) {
+      const refs = new Map((model.evidenceIndex ?? []).map(item => [`${item.evidenceId}:${item.versionId}`, item]));
+      const items = model.sections.map(section => {
+        const pane = element('details', undefined, 'snapshot-section');
+        const people = section.assignees ?? (section.responsible ? [section.responsible] : []);
+        pane.append(element('summary', section.heading), element('p', [
+          people.length ? `Responsables: ${people.join(', ')}` : 'Sin responsables',
+          section.dueDate && `Fecha límite: ${section.dueDate}`,
+        ].filter(Boolean).join(' · '), 'muted'), element('p', section.content || '[Sin diligenciar]', 'snapshot-content'));
+        for (const table of section.tables ?? []) pane.append(snapshotTable(table));
+        const references = [
+          ...(section.references ?? []).map(ref => ref.title),
+          ...(section.evidenceReferences ?? []).map(ref => refs.get(`${ref.evidenceId}:${ref.versionId}`))
+            .filter(Boolean).map(evidenceLabel),
+        ];
+        if (references.length) {
+          const list = element('ul', undefined, 'workflow-list');
+          list.append(...references.map(title => element('li', title)));
+          pane.append(element('p', 'Referencias del envío:'), list);
+        }
+        return pane;
+      });
+      const count = model.sections.filter(section => section.incomplete).length;
+      $('workflow-snapshot-content').replaceChildren(element('p', `${model.status} · ${count} sección(es) con texto o tablas pendientes.`, 'notice'), ...items);
+      $('workflow-snapshot').hidden = false;
+    }
+
+    function showObservationField() {
+      const needed = ['return', 'correct'].includes($('workflow-action').value);
+      $('workflow-observation-field').hidden = !needed;
+      $('workflow-observation').required = needed;
+    }
+
+    async function showWorkflow() {
+      const workflow = state.workflow;
+      if (workflowActive() && !workflow.editions.some(edition => edition.editionId === state.selectedEdition)) state.selectedEdition = '';
+      $('workflow-space').hidden = !workflow?.canActivate && !workflowActive();
+      $('workflow-activate').hidden = !workflow?.canActivate;
+      $('workflow-active').hidden = !workflowActive();
+      $('workflow-mode').textContent = demo ? 'Flujo provisional · solo piloto' : 'Flujo de prueba · sin validez institucional';
+      $('workflow-activate-button').textContent = demo ? 'Activar flujo provisional' : 'Activar flujo de prueba';
+      $('workflow-notifications-label').textContent = demo ? 'Notificaciones simuladas (sin correo)' : 'Registro de notificaciones del flujo';
+      $('evidence-space').hidden = true;
+      $('work-grid').hidden = !editingView();
+      $('document-actions').hidden = !canSeeDocumentActions();
+      $('generate-draft').textContent = workflowActive() ? 'Generar edición TXT' : 'Generar borrador TXT';
+      if (workflow?.canActivate) {
+        const allowed = workflowReviewerChoices(workflow);
+        choices($('workflow-reviewer'), allowed, demo ? 'Seleccione la identidad revisora' : 'Seleccione un revisor autorizado',
+          $('workflow-reviewer').value || (demo ? 'revisor@example.test' : ''));
+        $('workflow-reviewer-empty').hidden = Boolean(allowed.length);
+      }
+      if (!workflowActive()) return;
+      const view = editionView(workflow, state.data.actor, state.selectedEdition);
+      const current = view.editionId === workflow.editionId;
+      const edition = workflow.editions.find(item => item.editionId === view.editionId);
+      state.snapshot = null;
+      const labels = sectionLabels();
+      const describe = item => [item.at, actionLabel(item.transition ?? item.action ?? item.type) ?? 'Actividad de flujo',
+        item.actor ?? item.recipient, item.sectionId && (labels.get(item.sectionId) ?? item.sectionId),
+        item.sectionIds?.map(id => labels.get(id) ?? id).join(', '),
+        item.assignees && (item.assignees.join(', ') || 'Sin responsables'), item.dueDate && `Vence ${item.dueDate}`,
+        item.observation].filter(Boolean).join(' · ');
+      choices($('workflow-edition'), workflow.editions.filter(item => item.submittedAt || item.editionId !== workflow.editionId)
+        .map((item, index) => ({
+          value: item.editionId, label: `Envío ${index + 1} · ${item.state} · ${item.submittedAt ?? 'sin envío'}${item.editionId === workflow.editionId ? ' · edición actual' : ''}`,
+        })), `${state.profile && editionView(workflow, state.data.actor).showLive ? 'Vista de trabajo' : 'Edición actual'} · ${workflow.state}`, state.selectedEdition);
+      $('workflow-summary').textContent = `Edición actual: ${workflow.state} · revisión ${workflow.revision} · revisor: ${workflow.reviewerEmail}`;
+      $('workflow-edition-note').textContent = view.showLive
+        ? `Vista de trabajo${workflow.editable ? '' : ' · solo lectura'}.`
+        : view.snapshotId ? 'Los datos y archivos que siguen corresponden al envío fijo, no a la edición de trabajo.'
+          : edition?.submittedAt ? 'El contenido fijo no está disponible para esta identidad. Puede consultar las decisiones visibles.'
+            : 'Esta edición aún no tiene un envío fijo disponible.';
+      fillList('workflow-decisions', (edition?.decisions ?? []).map(describe), 'No hay decisiones registradas en esta edición.');
+      fillList('workflow-notifications', [...workflow.notifications].reverse().map(describe),
+        demo ? 'No hay notificaciones simuladas visibles.' : 'No hay notificaciones registradas visibles.');
+      fillList('workflow-history', [...workflow.history].reverse().map(describe), 'No hay actividad visible.');
+      $('workflow-progress').hidden = !view.showLive;
+      if (view.showLive) showProgress();
+      $('workflow-snapshot').hidden = true;
+      $('workflow-snapshot-content').replaceChildren();
+      $('workflow-action-area').hidden = true;
+      if (view.snapshotId) {
+        try {
+          const model = await call('workflowReadEdition', { reportId: state.active.report.id, editionId: view.snapshotId });
+          if (model.editionId !== view.snapshotId) throw new Error('El servidor no devolvió la edición solicitada.');
+          state.snapshot = model;
+          showSnapshot(model);
+        } catch (error) {
+          $('workflow-edition-note').textContent = `No se pudo consultar el envío fijo: ${error.message}`;
+        }
+      }
+      const ready = demo ? (!view.snapshotId || state.snapshot) : (view.showLive || state.snapshot);
+      const available = current && ready ? workflow.transitions : [];
+      choices($('workflow-action'), available.map(action => ({
+        value: action, label: action === 'submit' && workflow.state === 'Devuelto' ? 'Reenviar a revisión' : actionLabel(action),
+      })), 'Seleccione una acción');
+      showObservationField();
+      $('workflow-action-area').hidden = !available.length;
+      $('evidence-space').hidden = !evidenceMetadataEnabled() || (!view.showLive && !state.snapshot);
+      $('evidence-binary-note').hidden = evidenceBinaryEnabled();
+      $('evidence-writer').hidden = !evidenceBinaryEnabled() || !view.showLive || !workflow.editable || !evidenceSections().length;
+      if (state.profile && evidenceBinaryEnabled()) {
+        const { uploadMimeTypes, maxUploadBytes } = state.profile;
+        $('evidence-file').accept = [...uploadMimeTypes, ...Object.keys(evidenceTypes)
+          .filter(extension => uploadMimeTypes.includes(evidenceTypes[extension])).map(extension => `.${extension}`)].join(',');
+        $('evidence-file-help').textContent = `Formatos habilitados: ${Object.keys(evidenceTypes)
+          .filter(extension => uploadMimeTypes.includes(evidenceTypes[extension])).map(extension => extension.toUpperCase()).join(', ')}. ` +
+          `Máximo: ${formatBytes(maxUploadBytes)} por archivo.`;
+      }
+      if (!$('evidence-writer').hidden) showEvidenceForm(false);
+      await loadEvidence();
+    }
+
+    const evidenceSections = (sections = state.active.sections, workflow = state.workflow, actor = state.data.actor) =>
+      sections.filter(section => workflow?.canAssign || assignedPeople(section).includes(actor.email));
+    const canWriteEvidence = () => evidenceMetadataEnabled() && workflowActive() && editingView() && state.workflow.editable;
+    const unconfirmedUpload = 'Aún no se pudo confirmar la carga. La consulta no demuestra que no se haya guardado; sigue pendiente.';
+    const confirmedUpload = 'Carga anterior confirmada. Este acuse no concede acceso al archivo.';
+    const expiredUpload = 'La solicitud con esa revisión ya no se podrá confirmar. No se reenvió el archivo. Actualice el informe antes de iniciar otra carga.';
+
+    function showUploadRecovery() {
+      const actor = state.data?.actor;
+      const pending = uploads.pending(actor?.email);
+      $('evidence-recovery').hidden = !pending.length;
+      $('evidence-recovery-lifetime').hidden = demo;
+      $('evidence-recovery-list').replaceChildren(...pending.map(({ reportId, hasFile }, index) => {
+        const report = state.data.reports.find(item => item.id === reportId);
+        const row = element('li');
+        const label = report?.title ?? `Informe no disponible (${index + 1})`;
+        row.append(element('p', label));
+        const isCurrent = reportId === state.active?.report.id;
+        const query = element('button', 'Recuperar acuse de carga', 'secondary');
+        query.type = 'button';
+        query.setAttribute('aria-label', `Recuperar acuse de carga: ${label}`);
+        query.addEventListener('click', async () => {
+          await transaction(async () => {
+            let receipt;
+            try { receipt = await uploads.check(actor.email, reportId); }
+            catch { throw new Error('No se pudo consultar el acuse. La carga sigue pendiente de confirmación.'); }
+            if (!receipt) return unconfirmedUpload;
+            if (receipt.expired === true) return expiredUpload;
+            if (isCurrent) await reloadAfterUpload(receipt);
+            return confirmedUpload;
+          });
+          ($('error').hidden ? $('status') : $('error')).focus();
+        });
+        row.append(query);
+        if (isCurrent && evidenceBinaryEnabled() && canWriteEvidence() && !state.needsReload && !state.recovery &&
+            uploads.canRetry(actor.email, reportId, state.workflow, evidenceSections().map(section => section.id))) {
+          const retry = element('button', 'Reintentar la misma carga', 'secondary');
+          retry.type = 'button';
+          let picker;
+          if (!hasFile) {
+            picker = element('input');
+            picker.type = 'file';
+            picker.id = 'evidence-original-file';
+            picker.accept = $('evidence-file').accept;
+            const pickerLabel = element('label', 'Seleccione el archivo original para reintentar');
+            pickerLabel.htmlFor = picker.id;
+            row.append(pickerLabel, picker);
+          }
+          retry.addEventListener('click', async () => {
+            await transaction(async () => {
+              let receipt;
+              try {
+                receipt = await uploads.retry(actor.email, reportId, async () => {
+                  const { result, workflow } = await readReport(reportId, actor.email);
+                  return { workflow, writableSectionIds: evidenceSections(result.sections, workflow, actor).map(section => section.id) };
+                }, picker?.files[0]);
+              } catch (error) {
+                if (error.code === 'NOT_FOUND') return unconfirmedUpload;
+                throw error;
+              }
+              if (!receipt) return '';
+              if (receipt.expired === true) return expiredUpload;
+              await reloadAfterUpload(receipt);
+              return confirmedUpload;
+            });
+            ($('error').hidden ? $('status') : $('error')).focus();
+          });
+          row.append(retry);
+        } else if (isCurrent) {
+          row.append(element('p', 'No se puede reenviar desde esta vista o revisión. Aún puede consultar el acuse.', 'muted'));
+        }
+        return row;
+      }));
+    }
+
+    async function reloadAfterUpload(receipt) {
+      // Only re-read the authorized view; do not render IDs or content from the acknowledgement.
+      state.replacement = null;
+      $('evidence-form').reset();
+      $('evidence-results').replaceChildren();
+      $('evidence-status').textContent = '';
+      clearEvidenceAttachment();
+      await reconcileReceipt(receipt);
+    }
+
+    function showEvidenceForm(selectCurrent) {
+      const labels = sectionLabels();
+      const eligible = evidenceSections().filter(section => !state.replacement ||
+        state.replacement.version.currentSectionIds.includes(section.id));
+      const oldSelection = checked('evidence-sections');
+      const chosen = selectCurrent
+        ? state.replacement ? eligible.map(section => section.id) : [state.selectedId]
+        : oldSelection;
+      checkboxes($('evidence-sections'), eligible.map(section => [section.id, labels.get(section.id)]), chosen);
+      $('evidence-replacing').textContent = state.replacement
+        ? `Nueva versión para «${state.replacement.version.title}». Solo se reemplazan los vínculos marcados; los demás conservan su versión.`
+        : 'Archivo nuevo. Puede vincularlo a varias secciones.';
+      $('evidence-new').hidden = !state.replacement;
+    }
+
+    function selectEvidenceReplacement(item, version) {
+      if (pendingUpload()) return;
+      state.replacement = { evidenceId: item.evidenceId, version };
+      const form = $('evidence-form');
+      form.reset();
+      $('evidence-title').value = version.title;
+      for (const [name, value] of Object.entries(version.metadata ?? {})) {
+        const control = form.elements.namedItem(name);
+        if (control) control.value = value;
+      }
+      showEvidenceForm(true);
+      $('evidence-writer').open = true;
+      $('evidence-file').focus();
+    }
+
+    function clearEvidenceAttachment() {
+      state.attachment = null;
+      $('evidence-attach-form').hidden = true;
+      $('evidence-attach-title').textContent = '';
+      $('evidence-attach-sections').replaceChildren();
+    }
+
+    async function selectEvidenceAttachment(evidenceId, versionId, trigger) {
+      if (!canWriteEvidence() || pendingUpload() || state.needsReload || state.recovery) return '';
+      clearEvidenceAttachment();
+      const reportId = state.active.report.id;
+      // A text search can hide an occupied destination whose current version did not match.
+      const { items } = await call('evidenceList', { reportId });
+      const item = items.find(candidate => candidate.evidenceId === evidenceId);
+      const version = item?.versions.find(candidate => candidate.versionId === versionId);
+      if (!version) throw new Error('La versión ya no está disponible para vincular.');
+      const targetIds = evidenceAttachmentTargets(item, version, evidenceSections().map(section => section.id));
+      if (!targetIds.length) return 'No hay secciones disponibles para vincular esta versión.';
+      state.attachment = { item, version, targetIds, trigger };
+      const labels = sectionLabels();
+      checkboxes($('evidence-attach-sections'), targetIds.map(id => [id, labels.get(id)]), [state.selectedId]);
+      $('evidence-attach-title').textContent = `Vincular versión existente: ${version.title}`;
+      $('evidence-attach-form').hidden = false;
+      $('evidence-attach-title').focus();
+      return '';
+    }
+
+    function showEvidence(items, editionId) {
+      const reportId = state.active.report.id;
+      const labels = sectionLabels();
+      const allowed = new Set(evidenceSections().map(section => section.id));
+      const descriptions = { code: 'Código', description: 'Descripción', responsible: 'Responsable',
+        date: 'Fecha', origin: 'Origen', validUntil: 'Vigente hasta' };
+      $('evidence-results').replaceChildren(...items.map(item => {
+        const host = element('details');
+        host.append(element('summary', `${item.versions[0].title} · ${item.versions.length} versión(es)`));
+        for (const version of item.versions) {
+          const pane = element('div', undefined, 'evidence-version');
+          const names = ids => ids.map(id => labels.get(id) ?? id).join(' · ');
+          pane.append(element('p', `${evidenceLabel(version)} · ${version.createdAt} · ${version.author}`),
+            element('p', `Vínculos: ${names(version.sectionIds)}`, 'muted'),
+            element('p', version.currentSectionIds.length
+              ? `${editionId ? 'Fijada para' : 'Vigente en'}: ${names(version.currentSectionIds)}`
+              : 'Versión histórica sin vínculos vigentes.', 'muted'));
+          if (version.metadata) pane.append(element('p', Object.entries(version.metadata)
+            .filter(([key]) => Object.hasOwn(descriptions, key)).map(([key, value]) => `${descriptions[key]}: ${value}`).join(' · ')));
+          const toolbar = element('div', undefined, 'evidence-toolbar');
+          if (item.kind === 'blob' && evidenceBinaryEnabled()) {
+            const button = element('button', 'Descargar archivo', 'secondary');
+            button.type = 'button';
+            button.setAttribute('aria-label', `Descargar ${evidenceLabel(version)}`);
+            button.addEventListener('click', () => transaction(async () => {
+              if (!evidenceBinaryEnabled() || state.active?.report.id !== reportId ||
+                  (editionId ? state.snapshot?.editionId !== editionId : !editingView())) return '';
+              const result = await evidenceClient.download({ reportId, evidenceId: item.evidenceId,
+                versionId: version.versionId, ...(editionId ? { editionId } : {}) });
+              download(result.blob, result.filename);
+              return 'Archivo descargado.';
+            }));
+            toolbar.append(button);
+          }
+          if (item.kind === 'blob' && !editionId && !$('evidence-writer').hidden &&
+              version.currentSectionIds.some(id => allowed.has(id))) {
+            const button = element('button', 'Reemplazar vínculos de esta versión', 'secondary');
+            button.type = 'button';
+            button.dataset.evidenceWrite = '';
+            button.addEventListener('click', () => selectEvidenceReplacement(item, version));
+            toolbar.append(button);
+          }
+          if (!editionId && canWriteEvidence() && evidenceAttachmentTargets(item, version, [...allowed]).length) {
+            const button = element('button', 'Vincular esta versión a otras secciones', 'secondary');
+            button.type = 'button';
+            button.dataset.evidenceWrite = '';
+            button.setAttribute('aria-label', `Vincular esta versión a otras secciones: ${version.title}`);
+            button.addEventListener('click', () => transaction(() => selectEvidenceAttachment(item.evidenceId, version.versionId, button)));
+            toolbar.append(button);
+          }
+          pane.append(toolbar);
+          host.append(pane);
+        }
+        return host;
+      }));
+      $('evidence-status').textContent = items.length ? `${items.length} evidencia(s) visibles.` : 'No hay evidencias visibles para esta búsqueda.';
+    }
+
+    async function loadEvidence() {
+      clearEvidenceAttachment();
+      if ($('evidence-space').hidden) return;
+      const editionId = state.snapshot?.editionId;
+      const query = $('evidence-query').value.trim();
+      $('evidence-results').replaceChildren();
+      $('evidence-status').textContent = 'Consultando evidencias…';
+      try {
+        const { items } = await call('evidenceList', { reportId: state.active.report.id,
+          ...(editionId ? { editionId } : {}), ...(query ? { query } : {}) });
+        showEvidence(items, editionId);
+      } catch (error) {
+        $('evidence-status').textContent = `No se pudo consultar la lista: ${error.message}`;
+      }
+    }
+
+    function updateSection(section, savedField, full = false) {
+      const position = state.active.sections.findIndex(old => old.id === section.id);
+      if (position < 0) throw new Error('No se encontró la sección. Actualice el informe.');
+      const keptText = savedField === 'materials' && textDirty() ? $('content').value : null;
+      const keptMaterials = savedField === 'text' && materialsDirty() ? materialInputs() : null;
+      state.active.sections[position] = full ? section : { ...state.active.sections[position], ...section };
+      clearRecovery();
+      clearDraft();
+      showSection();
+      if (keptText !== null) $('content').value = keptText;
+      if (keptMaterials) {
+        [...$('material-tables').querySelectorAll('textarea')].forEach((input, i) => { input.value = keptMaterials.tables[i]; });
+        $('material-references').value = keptMaterials.references;
+      }
+      showIndex();
+    }
+
+    const currentFields = () => ({
+      baselineText: activeSection()?.content ?? '', text: $('content').value,
+      baseline: state.materialsBaseline ? JSON.parse(state.materialsBaseline) : { tables: [], references: '' },
+      materials: materialInputs(), templates: activeSection()?.tableTemplates ?? [],
+    });
+    const hasOverlay = overlay => overlay.text !== undefined || overlay.references !== undefined || overlay.tables.length;
+
+    function restoreOverlay(overlay) {
+      if (overlay.text !== undefined) $('content').value = overlay.text;
+      if (overlay.references !== undefined) $('material-references').value = overlay.references;
+      const tables = new Map(overlay.tables);
+      [...$('material-tables').querySelectorAll('textarea')].forEach((input, index) => {
+        const id = activeSection()?.tableTemplates?.[index]?.id;
+        if (tables.has(id)) input.value = tables.get(id);
+      });
+      state.retainedLocal = Boolean(hasOverlay(overlay));
+    }
+
+    async function applyReport({ workflow, result }, overlay) {
+      state.workflow = workflow;
+      state.active = result;
+      if (!activeSection()) state.selectedId = '';
+      state.needsReload = false;
+      clearRecovery();
+      clearDraft();
+      showIndex();
+      showSection();
+      if (overlay && activeSection()) restoreOverlay(overlay);
+      await showWorkflow();
+    }
+
+    function writeRpc(action, payload) {
+      return write(state.data.actor.email, action, payload, request => call(action, request));
+    }
+
+    async function reconcileReceipt(receipt, savedField, sectionWrite = false) {
+      const overlay = activeSection() ? editorOverlay(currentFields(), savedField) : null;
+      const reload = error => Object.assign(new Error(error), { savedField });
+      let latest;
+      try {
+        latest = await readReport(state.active.report.id);
+      } catch (error) {
+        if (sectionWrite) throw reload(`La escritura fue confirmada, pero no se pudo recargar la sección: ${error.message}`);
+        state.needsReload = true;
+        setError(`La operación fue confirmada, pero no se pudo recargar: ${error.message} Pulse Actualizar.`);
+        return;
+      }
+      const section = latest.result.sections.find(s => s.id === state.selectedId);
+      if (!latest.workflow?.active || (receipt.revision !== undefined && latest.workflow.revision < receipt.revision) ||
+          (sectionWrite && (!section || section.revision < receipt.sectionRevision))) {
+        if (sectionWrite) throw reload('La escritura fue confirmada, pero no está disponible la revisión guardada.');
+        state.needsReload = true;
+        setError('La operación fue confirmada. No se pudo recuperar la revisión correspondiente; pulse Actualizar.');
+        return;
+      }
+      if (sectionWrite && overlay && hasOverlay(overlay) && section.revision > receipt.sectionRevision) {
+        throw Object.assign(reload('La escritura fue confirmada, pero la sección volvió a cambiar. Compare los datos antes de continuar.'), { code: 'CONFLICT' });
+      }
+      await applyReport(latest, overlay);
+    }
+
+    async function saveWorkflowSection(action, input, savedField, selectionCheck) {
+      const payload = workflowCommand(state.workflow, state.active.report.id, input);
+      const run = async () => {
+        let receipt;
+        try {
+          receipt = await writeRpc(action, payload);
+        } catch (error) {
+          if (uncertain(error)) error.retry = { run, matches: selectionCheck };
+          throw error;
+        }
+        await reconcileReceipt(receipt, savedField, true);
+      };
+      await run();
+    }
+
+    const formData = form => Object.fromEntries(new FormData(form));
+    function submit(id, task, sectionWrite = false) {
+      $(id).addEventListener('submit', event => {
+        event.preventDefault();
+        if (state.busy || state.incompatible || (sectionWrite && (state.recovery || state.needsReload))) return;
+        const data = formData(event.currentTarget);
+        // A locally detected syntax error is not a write with an uncertain result.
+        transaction(() => task(data), sectionWrite);
+      });
+    }
+    function sectionPayload() {
+      const section = activeSection();
+      return { reportId: state.active.report.id, sectionId: section.id, revision: section.revision };
+    }
+
+    function clearRecovery() {
+      state.recovery = null;
+      $('write-recovery').hidden = true;
+      $('saved-revision').hidden = true;
+      $('saved-revision').textContent = '';
+      $('adopt-revision').hidden = true;
+      $('retry-revision').hidden = true;
+    }
+
+    function showRecovery(retry, savedField) {
+      state.recovery = { latest: null, retry, savedField };
+      $('write-recovery').hidden = false;
+      $('saved-revision').hidden = true;
+      $('adopt-revision').hidden = true;
+      $('inspect-revision').focus();
+    }
+
+    $('retry-revision').addEventListener('click', () => {
+      const retry = state.recovery?.retry;
+      if (!retry || !retry.matches()) return;
+      transaction(async () => {
+        state.recovery.retry = null;
+        await retry.run();
+        return 'Escritura confirmada; la sección se recargó.';
+      }, true);
+    });
+    $('inspect-revision').addEventListener('click', () => transaction(async () => {
+      const view = await readReport(state.active.report.id);
+      const result = view.result;
+      const latest = result.sections.find(section => section.id === state.selectedId);
+      if (!latest) throw new Error('La sección ya no está disponible para esta identidad.');
+      state.recovery.latest = latest;
+      state.recovery.view = view;
+      const titles = new Map((latest.tableTemplates ?? []).map(table => [table.id, table.title]));
+      $('saved-revision').textContent = [
+        `Revisión de sección ${latest.revision}${view.workflow?.active ? ` · Edición ${view.workflow.editionId} · Revisión del flujo ${view.workflow.revision}` : ''} · Responsable(s): ${assignedPeople(latest).join(', ') || 'sin asignar'}`,
+        latest.content || '[Sin texto guardado]',
+        ...(latest.tables ?? []).map(table => `${titles.get(table.templateId) ?? table.templateId}\n${materialRowsText(table.rows)}`),
+        ...(latest.references ?? []).map(ref => [ref.title, ref.url].filter(Boolean).join(' — ')),
+      ].join('\n\n');
+      $('saved-revision').hidden = false;
+      $('adopt-revision').hidden = view.workflow?.active ? false :
+        (!isCoordinator() || dirty()) && latest.assignee !== state.data.actor.email;
+      return 'Revisión guardada consultada. No se modificó su edición local.';
+    }));
+    $('adopt-revision').addEventListener('click', () => transaction(async () => {
+      const latest = state.recovery?.latest;
+      if (!latest) return '';
+      if (state.recovery.view.workflow?.active) {
+        const overlay = editorOverlay(currentFields(), state.recovery.savedField);
+        await applyReport(state.recovery.view, overlay);
+        return 'Se cargó la revisión consultada. Verifique la edición local conservada antes de guardar; no se escribió ningún cambio.';
+      }
+      const localText = textDirty() ? $('content').value : null;
+      const localMaterial = materialsDirty() ? materialInputs() : null;
+      const baseline = localMaterial && JSON.parse(state.materialsBaseline);
+      const edits = new Map((activeSection().tableTemplates ?? []).map((table, index) => [table.id, index])
+        .filter(([, index]) => localMaterial && localMaterial.tables[index] !== baseline.tables[index]));
+      updateSection(latest, null, true);
+      if (editable() && localText !== null) $('content').value = localText;
+      if (editable() && localMaterial) {
+        [...$('material-tables').querySelectorAll('textarea')].forEach((input, index) => {
+          const oldIndex = edits.get(latest.tableTemplates[index].id);
+          if (oldIndex !== undefined) input.value = localMaterial.tables[oldIndex];
+        });
+        if (localMaterial.references !== baseline.references) $('material-references').value = localMaterial.references;
+      }
+      return 'Ahora está viendo la revisión consultada. Revise su edición local antes de guardarla; no se guardó ningún cambio.';
+    }));
+
+    $('demo-controls').hidden = !demo;
+    $('mode-note').hidden = !demo;
+    demoActor.addEventListener('change', () => {
+      if (!demo) return;
+      if (!mayLeave()) { demoActor.value = state.demoActor; return; }
+      state.demoActor = demoActor.value;
+      createReport = makeReportCreator();
+      $('program-form').reset();
+      $('report-form').reset();
+      transaction(async () => { await refresh(true); return 'Identidad de prueba cambiada.'; });
+    });
+    async function refreshView(focusAfterRecovery = false) {
+      if (!mayLeave()) return;
+      await transaction(async () => (await refresh(true)) ? 'Vista actualizada.' : '', false, true);
+      if (focusAfterRecovery && !state.incompatible && state.data) $('refresh').focus();
+    }
+    $('refresh').addEventListener('click', () => refreshView());
+    $('refresh-capabilities').addEventListener('click', () => refreshView(true));
+    submit('program-form', async data => {
+      const program = await call('createProgram', data);
+      $('program-form').reset();
+      state.data.programs.push(program);
+      $('program-search').value = '';
+      showPrograms(program.id);
+      return 'Programa registrado. Ya puede seleccionarlo para crear un informe.';
+    });
+    $('sync-programs').addEventListener('click', () => transaction(async () => {
+      const { added } = await call('syncPrograms');
+      try {
+        if (!acceptCatalog(await call('list'), true)) return '';
+      } catch {
+        setError('No se pudo actualizar la vista. Pulse Actualizar para ver el catálogo.');
+      }
+      return added ? `Catálogo sincronizado: ${added} programas agregados.` : 'Catálogo sincronizado: no había programas nuevos.';
+    }));
+    $('program-search').addEventListener('input', () => {
+      showPrograms();
+      updateControls();
+    });
+    $('report-macro').addEventListener('change', showMacroNote);
+    submit('report-form', async data => {
+      if (!mayLeave()) return '';
+      const report = await createReport({ ...data, reportYear: Number(data.reportYear) });
+      $('report-form').reset();
+      if (!state.data.reports.some(entry => entry.id === report.id)) state.data.reports.push(report);
+      showCatalog();
+      $('open-report').value = report.id;
+      try {
+        await openReport(report.id);
+      } catch {
+        setError('No se pudo abrir el informe en este momento. Puede abrirlo en la lista de informes.');
+        return 'Informe creado.';
+      }
+      $('active-report').focus();
+      return `Informe creado con ${state.active.sections.length} secciones.`;
+    });
+    $('open-report').addEventListener('change', event => {
+      const id = event.target.value;
+      if (!mayLeave()) { event.target.value = state.active?.report.id ?? ''; return; }
+      transaction(async () => {
+        await openReport(id);
+        if (id && state.snapshot && !demo && !state.active.sections.length) $('workflow-snapshot-heading').focus();
+        return id ? 'Informe abierto.' : '';
+      });
+    });
+    $('section-search').addEventListener('input', showIndex);
+    $('sections').addEventListener('click', event => {
+      const button = event.target.closest('button[data-section]');
+      if (!button || state.busy || button.dataset.section === state.selectedId || !mayLeave()) return;
+      state.selectedId = button.dataset.section;
+      clearRecovery();
+      setError();
+      showIndex();
+      $('section-materials').open = false;
+      showSection();
+      if (workflowActive() && !$('evidence-writer').hidden && !state.replacement && !checked('evidence-sections').length) {
+        showEvidenceForm(true);
+      }
+      updateControls();
+      $('section-title').focus();
+    });
+    submit('assignment-form', async data => {
+      if (workflowActive()) return '';
+      if (!mayLeave()) return '';
+      updateSection(await call('assignSection', { ...sectionPayload(), ...data }));
+      return 'Asignación guardada. No se enviaron correos.';
+    }, true);
+    $('content').addEventListener('input', updateControls);
+    $('materials-form').addEventListener('input', updateControls);
+    submit('content-form', async data => {
+      if (!editable()) return '';
+      const input = { ...sectionPayload(), ...data };
+      if (workflowActive()) await saveWorkflowSection('saveContent', input, 'text', () => $('content').value === data.content);
+      else updateSection(await call('saveContent', input), 'text');
+      return 'Contenido guardado.';
+    }, true);
+    submit('materials-form', async () => {
+      if (!editable()) return '';
+      const inputs = materialInputs();
+      const current = activeSection();
+      const persisted = new Map((current.tables ?? []).map(table => [table.templateId, table.rows]));
+      const tables = (current.tableTemplates ?? []).map((template, index) => {
+        const previous = persisted.get(template.id) ?? [];
+        let rows;
+        try {
+          rows = inputs.tables[index] === materialRowsText(previous)
+            ? previous : materialRows(inputs.tables[index], template.headers.length);
+        } catch (error) {
+          error.code = 'INVALID_INPUT';
+          throw error;
+        }
+        return { templateId: template.id, rows };
+      }).filter(table => table.rows.length);
+      let references;
+      try {
+        references = materialReferences(inputs.references);
+      } catch (error) {
+        error.code = 'INVALID_INPUT';
+        throw error;
+      }
+      const payload = { ...sectionPayload(), tables, references };
+      if (workflowActive()) await saveWorkflowSection('saveMaterials', payload, 'materials',
+        () => JSON.stringify(materialInputs()) === JSON.stringify(inputs));
+      else updateSection(await call('saveMaterials', payload), 'materials');
+      return 'Tablas y referencias guardadas.';
+    }, true);
+
+    function bindWorkflowControls() {
+      submit('workflow-activate', async ({ reviewerEmail }) => {
+        if (!workflowEnabled() || !state.workflow?.canActivate || state.needsReload || !mayLeave()) return '';
+        if (!workflowReviewerChoices(state.workflow).some(({ value }) => value === reviewerEmail)) return '';
+        const receipt = await writeRpc('workflowActivate', { reportId: state.active.report.id, reviewerEmail });
+        await reconcileReceipt(receipt);
+        return `${demo ? 'Flujo provisional' : 'Flujo de prueba'} activado. No se asignaron responsables automáticamente.`;
+      });
+      submit('workflow-assignment', async ({ dueDate }) => {
+        if (!state.workflow?.canAssign || !editingView() || !activeSection()) return '';
+        const assignees = checked('workflow-assignees').sort();
+        const matches = () => $('workflow-due').value === dueDate &&
+          JSON.stringify(checked('workflow-assignees').sort()) === JSON.stringify(assignees);
+        await saveWorkflowSection('workflowAssign', { sectionId: state.selectedId, assignees, dueDate }, undefined, matches);
+        return demo ? 'Responsables y fecha guardados. Las notificaciones son simuladas.' : 'Responsables y fecha guardados.';
+      }, true);
+      $('workflow-assignment').addEventListener('input', updateControls);
+      $('workflow-action').addEventListener('change', showObservationField);
+      submit('workflow-transition', async ({ transition, observation }) => {
+        if (!workflowActive() || state.recovery || state.needsReload || !state.workflow.transitions.includes(transition) ||
+            $('workflow-action-area').hidden) return '';
+        if (dirty()) throw new Error('Guarde el texto y las tablas que está editando antes de cambiar el estado.');
+        const input = ['return', 'correct'].includes(transition) ? { transition, observation: observation.trim() } : { transition };
+        if (input.observation === '') throw new Error('Escriba una observación o motivo para continuar.');
+        if (!env.confirm(`¿Confirma la acción «${actionLabel(transition)}» en la edición actual?`)) return '';
+        const wasExplicit = state.selectedEdition;
+        const receipt = await writeRpc('workflowTransition', workflowCommand(state.workflow, state.active.report.id, input));
+        if (wasExplicit && receipt.editionId !== wasExplicit) state.selectedEdition = '';
+        $('workflow-observation').value = '';
+        await reconcileReceipt(receipt);
+        return !demo && transition === 'approve' ? `Aprobación de prueba registrada · ${receipt.state}.` :
+          `Acción confirmada · ${receipt.state}.`;
+      });
+      $('workflow-edition').addEventListener('change', () => {
+        const selector = $('workflow-edition');
+        if (!workflowActive() || !mayLeave()) { selector.value = state.selectedEdition; return; }
+        transaction(async () => {
+          state.selectedEdition = selector.value;
+          state.replacement = null;
+          $('evidence-form').reset();
+          $('evidence-writer').open = false;
+          clearRecovery();
+          clearDraft();
+          showSection();
+          await showWorkflow();
+          if (state.snapshot) $('workflow-snapshot-heading').focus();
+          return 'Vista de edición actualizada.';
+        });
+      });
+      submit('evidence-search-form', async () => {
+        if (workflowActive()) await loadEvidence();
+      });
+      $('evidence-new').addEventListener('click', () => {
+        if (!canWriteEvidence() || !evidenceBinaryEnabled() || pendingUpload()) return;
+        state.replacement = null;
+        $('evidence-form').reset();
+        showEvidenceForm(true);
+        $('evidence-title').focus();
+      });
+      $('evidence-attach-cancel').addEventListener('click', () => {
+        const trigger = state.attachment?.trigger;
+        clearEvidenceAttachment();
+        trigger?.focus();
+      });
+      submit('evidence-attach-form', async () => {
+        if (!canWriteEvidence() || !state.attachment || pendingUpload() || state.recovery || state.needsReload) return '';
+        const { item, version, targetIds } = state.attachment;
+        const payload = evidenceAttachmentCommand(state.workflow, state.active.report.id, item, version,
+          checked('evidence-attach-sections'), targetIds);
+        const receipt = await writeRpc('evidenceAttach', payload);
+        clearEvidenceAttachment();
+        await reconcileReceipt(receipt);
+        $('status').focus();
+        return 'Versión vinculada a las secciones elegidas, sin volver a cargar el archivo.';
+      });
+      submit('evidence-form', async ({ title, ...values }) => {
+        if (!canWriteEvidence() || !evidenceBinaryEnabled() || $('evidence-writer').hidden ||
+            state.recovery || state.needsReload || pendingUpload()) return '';
+        const file = $('evidence-file').files[0];
+        const sectionIds = checked('evidence-sections').sort();
+        if (!sectionIds.length) throw new Error('Marque al menos una sección vinculada.');
+        const keys = ['code', 'description', 'responsible', 'date', 'origin', 'validUntil'];
+        const metadata = Object.fromEntries(keys.filter(key => values[key]?.trim()).map(key => [key, values[key].trim()]));
+        const payload = workflowCommand(state.workflow, state.active.report.id, {
+          title: title.trim(), sectionIds, ...(state.replacement ? { evidenceId: state.replacement.evidenceId } : {}),
+          ...(Object.keys(metadata).length ? { metadata } : {}),
+        });
+        const receipt = await uploads.start(state.data.actor.email, payload, file);
+        await reloadAfterUpload(receipt);
+        return 'Carga confirmada. Los vínculos y la versión se rigen por el acceso del servidor.';
+      });
+    }
+    bindWorkflowControls();
+
+    function documentPayload() {
+      return {
+        reportId: state.active.report.id,
+        ...(workflowActive() ? { editionId: state.selectedEdition || state.workflow.editionId } : {}),
+      };
+    }
+    $('generate-draft').addEventListener('click', () => transaction(async () => {
+      if (!canGenerateDocument()) return '';
+      clearDraft();
+      const payload = documentPayload();
+      if (workflowActive()) {
+        const model = await call('workflowDocumentModel', payload);
+        if (model.editionId !== payload.editionId) throw new Error('El modelo no corresponde a la edición solicitada.');
+        state.draft = editionText(model);
+        state.draftFilename = 'edicion-siac-solo-piloto.txt';
+      } else {
+        state.draft = (await call('draft', payload)).text;
+        state.draftFilename = 'borrador-siac-no-aprobado.txt';
+      }
+      $('draft-heading').textContent = workflowActive() ? 'Edición documental' : 'Borrador documental';
+      $('draft-note').textContent = workflowActive() ? 'Solo piloto. Ningún estado de la edición constituye un informe institucional.'
+        : 'Vista de trabajo. No equivale a un informe revisado ni aprobado.';
+      $('download').textContent = workflowActive() ? 'Descargar edición (.txt)' : 'Descargar borrador (.txt)';
+      $('draft-text').textContent = state.draft;
+      $('draft-space').hidden = false;
+      $('draft-heading').focus();
+      if (workflowActive()) return dirty() ? 'Edición generada; no incluye cambios sin guardar.' : 'Edición generada.';
+      return dirty() ? 'Borrador generado; no incluye la edición sin guardar.' : 'Borrador generado con el contenido guardado.';
+    }));
+    function download(blob, filename) {
+      const url = env.URL.createObjectURL(blob);
+      const a = doc.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      env.setTimeout(() => env.URL.revokeObjectURL(url), 1000);
+    }
+    $('download').addEventListener('click', () => {
+      if (state.draft) download(new Blob([state.draft], { type: 'text/plain;charset=utf-8' }), state.draftFilename);
+    });
+    for (const [format, mimeType] of Object.entries(documentTypes)) {
+      $(`export-${format}`).addEventListener('click', () => transaction(async () => {
+        if (!canExportDocument()) return '';
+        const result = await call('exportDocument', { ...documentPayload(), format });
+        if (state.profile) {
+          const { blob, filename } = boundedAttachment(env, result, state.profile.maxExportBytes, new Set([mimeType]));
+          download(blob, filename);
+        } else {
+          const bytes = Uint8Array.from(env.atob(result.base64), char => char.charCodeAt(0));
+          download(new Blob([bytes], { type: result.mimeType }), workflowActive() ? `edicion-siac-solo-piloto.${format}` : result.filename);
+        }
+        if (workflowActive()) return dirty() ? 'Edición descargada; no incluye cambios sin guardar.' : 'Edición descargada.';
+        return dirty() ? 'Borrador descargado; no incluye ediciones sin guardar.' : 'Borrador descargado.';
+      }));
+    }
+    env.addEventListener('beforeunload', event => {
+      if (dirty() || (!demo && uploads.pending(state.data?.actor.email).length)) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    });
+    transaction(async () => {
+      if (!await refresh()) return '';
+      return isCoordinator() ? 'Seleccione un programa del catálogo o abra un informe para empezar.'
+        : state.profile?.workflow ? 'Abra un informe para ver el trabajo o los envíos disponibles.'
+          : 'Abra un informe para ver las secciones que le han asignado.';
+    });
+  }
+
+  return {
+    createClient, sectionIndex, filterPrograms, macroDetails, reportTiming, reportCreator, materialRows, materialRowsText,
+    materialReferences, mount, isDemo, workflowCommand, workflowWriter, editorOverlay, editionView, createEvidenceClient, editionText,
+    createUploadRecovery, workflowReviewerChoices, evidenceAttachmentTargets, evidenceAttachmentCommand,
+  };
+})();
+if (typeof document !== 'undefined') SiacClient.mount(window, document);
+</script>

@@ -1,0 +1,876 @@
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const el = (tag, text = '') => {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    return node;
+  };
+  const add = (host, tag, text) => host.appendChild(el(tag, text));
+  const para = (host, text) => add(host, 'p', text);
+  const status = text => { $('status').textContent = text; };
+  const b64 = bytes => {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return btoa(binary);
+  };
+  const opaque = bytes => b64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const value32 = value => typeof value === 'string' && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value);
+  const uuid = () => crypto.randomUUID();
+  const oauthEndpoint = 'https://accounts.google.com/o/oauth2/v2/auth';
+  const oauthLink = raw => {
+    if (typeof raw !== 'string' || raw.length > 4096 || !raw.startsWith(`${oauthEndpoint}?`) ||
+        /[\s\\#\x00-\x1f\x7f]/.test(raw)) return null;
+    const url = new URL(raw);
+    return url.origin === 'https://accounts.google.com' && url.pathname === '/o/oauth2/v2/auth' &&
+      !url.username && !url.password && url.search ? url.href : null;
+  };
+  const dead = Symbol('expired view');
+  const opaqueFailure = code => code === 'INTERNAL' || code === 'UNREACHABLE';
+  const errors = new Map(Object.entries({
+    BUSY: 'El piloto está ocupado. Consulte el estado antes de repetir la operación.',
+    CONFLICT: 'La información cambió. Actualice antes de intentar otra modificación.',
+    INVALID_INPUT: 'Revise los valores ingresados y los límites del piloto.',
+    INVALID_STATE: 'La operación ya no está disponible en este estado. Actualice el informe.',
+    EVIDENCE_UNAVAILABLE: 'No se pudo verificar la evidencia privada.',
+    UNSUPPORTED_MEDIA_TYPE: 'El archivo no coincide con un formato permitido.',
+    EXPORT_UNAVAILABLE: 'No se pudo exportar. Si se creó un original, puede seguir bajo custodia privada.',
+  }));
+  let authAttempt = null, authBusy = false, authGeneration = 0;
+  let session = null, dashboard = null, view = null, work = null, probe = null;
+
+  function bridge(method, args, timeout = 0) {
+    return new Promise((resolve, reject) => {
+      const failure = () => reject('UNREACHABLE');
+      const timer = timeout ? setTimeout(failure, timeout) : null;
+      const callbacks = globalThis.google?.script?.run;
+      try {
+        const runner = callbacks.withSuccessHandler(result => {
+          clearTimeout(timer);
+          if (result?.ok === true) resolve(result.data);
+          else reject(result?.error?.code || 'INTERNAL');
+        }).withFailureHandler(() => { clearTimeout(timer); failure(); });
+        runner[method](...args);
+      } catch (_) { clearTimeout(timer); failure(); }
+    });
+  }
+
+  function removeAttempt() {
+    clearTimeout(authAttempt?.timer);
+    if (authAttempt) authAttempt.proof = '';
+    authAttempt = null;
+    $('google-oauth').removeAttribute('href');
+    $('google-oauth').hidden = true;
+    $('handoff-form').hidden = true;
+    $('handoff-form').reset();
+  }
+  function authButtons(busy) {
+    authBusy = busy;
+    for (const id of ['admission-form', 'handoff-form']) {
+      for (const field of $(id).elements) field.disabled = busy;
+    }
+  }
+  function clearView(target) {
+    if (view !== target) return;
+    view = null;
+    for (const file of target?.readers ?? []) file.abort();
+    for (const url of target?.urls ?? []) URL.revokeObjectURL(url);
+    target?.urls.clear();
+    if (work?.cancellable && work.context === target) work = null;
+    $('report-view').replaceChildren();
+    $('edition-picker').replaceChildren();
+    $('edition-label').hidden = true;
+  }
+  function clearDashboard() {
+    dashboard?.forgetCode?.();
+    dashboard = null;
+    $('setup').replaceChildren();
+    $('report-picker').replaceChildren(option('', 'Seleccione un informe'));
+  }
+  function closeSession(message = '', focus = true) {
+    const old = session;
+    if (old) clearTimeout(old.timer);
+    session = null;
+    if (old) {
+      old.token = '';
+      old.principalId = null;
+      old.pendingEvidence.clear();
+    }
+    work = probe = null;
+    clearView(view);
+    clearDashboard();
+    authGeneration++;
+    removeAttempt();
+    $('admission-form').reset();
+    authButtons(false);
+    $('workspace').hidden = true;
+    $('workspace').removeAttribute('aria-busy');
+    $('entry').hidden = false;
+    status(message);
+    if (focus) $('entry-title').focus();
+  }
+  function live(s) {
+    if (!s || session !== s) return false;
+    if (Date.now() >= s.expiresAt || performance.now() >= s.deadline) {
+      closeSession('La sesión venció. Vuelva a ingresar.');
+      return false;
+    }
+    return true;
+  }
+  function valid(context) {
+    return live(context?.s) && (context === context.s || context === dashboard || context === view);
+  }
+  function ensure(context) { if (!valid(context)) throw dead; }
+  const sContext = s => { s.s = s; return s; };
+  async function rpc(context, action, payload = {}, timeout = 90000) {
+    ensure(context);
+    try {
+      const data = await bridge('rpc', [action, payload, context.s.token], timeout);
+      ensure(context);
+      return data;
+    } catch (code) {
+      if (!live(context.s)) throw dead;
+      const statusLookup = action === 'evidenceOperationStatus';
+      const upload = action === 'evidenceUpload';
+      if (code === 'UNAUTHENTICATED' || (valid(context) && (code === 'FORBIDDEN' || (code === 'NOT_FOUND' && !statusLookup)))) {
+        closeSession('No se pudo confirmar su acceso. Vuelva a ingresar y consulte el estado antes de repetir una operación.');
+        throw dead;
+      }
+      ensure(context);
+      if (opaqueFailure(code) && !upload && !statusLookup) {
+        if (context.s.pendingEvidence.size) {
+          // A transport/opaque provider failure cannot tell us whether the
+          // upload committed. Clear visible data but keep only its query
+          // until this same session can revalidate the scope or expires.
+          clearView(view);
+          clearDashboard();
+          status('No se pudo verificar el acceso. Actualice para consultar la carga pendiente; no la repita.');
+        } else closeSession('No se pudo verificar su acceso. Vuelva a ingresar.');
+        throw dead;
+      }
+      throw code;
+    }
+  }
+  function reportError(code, context) {
+    if (code !== dead && valid(context)) status(errors.get(code) || 'No se pudo completar la operación. Consulte el estado antes de repetirla.');
+  }
+
+  const admission = $('admission-form'), handoff = $('handoff-form');
+  admission.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (session || authBusy) return;
+    let admissionCode = admission.elements.admissionCode.value.trim();
+    admission.reset();
+    removeAttempt();
+    if (!value32(admissionCode)) { status('El código de admisión no tiene el formato esperado.'); return; }
+    const generation = ++authGeneration;
+    authButtons(true);
+    status('Preparando el ingreso…');
+    let proof = '';
+    try {
+      const bytes = crypto.getRandomValues(new Uint8Array(32));
+      proof = opaque(bytes);
+      bytes.fill(0);
+      const challenge = opaque(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(proof))));
+      if (generation !== authGeneration) return;
+      const pending = bridge('authBegin', [{ challenge, admissionCode }], 45000);
+      admissionCode = '';
+      const result = await pending;
+      if (generation !== authGeneration) return;
+      const url = oauthLink(result?.authorizationUrl);
+      if (!url || !value32(result.attemptId)) throw dead;
+      authAttempt = { proof, id: result.attemptId, timer: setTimeout(() => {
+        if (generation !== authGeneration || !authAttempt) return;
+        authGeneration++;
+        removeAttempt();
+        authButtons(false);
+        status('El intento de ingreso venció. Prepare un nuevo ingreso.');
+      }, 300000) };
+      $('google-oauth').href = url;
+      $('google-oauth').hidden = false;
+      handoff.hidden = false;
+      $('google-oauth').focus();
+      status('Abra Google en otra pestaña y copie aquí el ticket.');
+    } catch (_) {
+      if (generation === authGeneration) status('No se pudo preparar el ingreso. Revise su código y vuelva a intentarlo.');
+    } finally {
+      if (generation === authGeneration) authButtons(false);
+    }
+  });
+  handoff.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (session || authBusy || !authAttempt) return;
+    let ticket = handoff.elements.handoff.value.trim();
+    handoff.reset();
+    if (!value32(ticket)) { status('El ticket no tiene el formato esperado.'); return; }
+    const { id: attemptId, proof } = authAttempt;
+    const generation = ++authGeneration;
+    removeAttempt();
+    authButtons(true);
+    status('Verificando el ingreso…');
+    try {
+      const pending = bridge('authRedeem', [{ attemptId, proof, handoff: ticket }], 45000);
+      ticket = '';
+      const result = await pending;
+      if (generation !== authGeneration) return;
+      const { session: token, expiresAt } = result ?? {};
+      const remaining = expiresAt - Date.now();
+      if (!value32(token) || !Number.isSafeInteger(expiresAt) || remaining <= 0) throw dead;
+      const ttl = Math.min(remaining, 1800000);
+      session = sContext({ token, expiresAt, principalId: null, pendingEvidence: new Map(), deadline: performance.now() + ttl,
+        timer: setTimeout(() => live(session), ttl) });
+      $('entry').hidden = true;
+      $('workspace').hidden = false;
+      $('work-title').focus();
+      await refresh();
+    } catch (_) {
+      if (generation === authGeneration) status('No se pudo ingresar. Si es la primera verificación, solicite la vinculación y vuelva a preparar el ingreso.');
+    } finally {
+      if (generation === authGeneration) authButtons(false);
+    }
+  });
+  authButtons(false);
+  $('logout').addEventListener('click', () => {
+    if (!session) return;
+    const token = session.token;
+    closeSession('Sesión cerrada en esta pestaña.');
+    bridge('authLogout', [token], 15000).catch(() => {}); // Never repaint a late response.
+  });
+  window.addEventListener('pagehide', () => closeSession('', false));
+
+  function option(value, label) {
+    const node = el('option', label);
+    node.value = value;
+    return node;
+  }
+  function button(host, label, onClick, id) {
+    const node = add(host, 'button', label);
+    node.type = 'button';
+    if (id) node.id = id;
+    if (onClick) node.addEventListener('click', onClick);
+    return node;
+  }
+  function field(host, title, name, opts = {}) {
+    const label = add(host, 'label', title);
+    const node = label.appendChild(el(opts.tag || 'input'));
+    if (name) node.name = name;
+    if (opts.tag !== 'textarea' && opts.tag !== 'select') node.type = opts.type || 'text';
+    if (opts.options) node.append(...opts.options.map(([value, caption]) => option(value, caption)));
+    for (const key of ['type', 'required', 'value', 'maxLength', 'min', 'max', 'accept', 'rows', 'multiple', 'size']) {
+      if (opts[key] !== undefined) node[key] = opts[key];
+    }
+    return node;
+  }
+  function form(host, title, id) {
+    const f = add(host, 'form');
+    f.method = 'post';
+    f.autocomplete = 'off';
+    if (id) f.id = id;
+    const fields = add(f, 'fieldset');
+    add(fields, 'legend', title);
+    return { f, fields };
+  }
+  function submit(formInfo, label, fn, context) {
+    const { f, fields } = formInfo;
+    const trigger = button(fields, label);
+    trigger.type = 'submit';
+    f.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!valid(context) || work) return;
+      const task = {};
+      work = task;
+      $('workspace').setAttribute('aria-busy', 'true');
+      trigger.disabled = true;
+      // Inputs are read synchronously by fn before the first I/O.
+      status('Procesando…');
+      Promise.resolve().then(() => { ensure(context); return fn(); }).catch(code => reportError(code, context)).finally(() => {
+        if (work === task) {
+          work = null;
+          $('workspace').removeAttribute('aria-busy');
+        }
+        if (valid(context)) trigger.disabled = false;
+      });
+    });
+  }
+
+  async function refresh({ reportId = $('report-picker').value, editionId = view?.chosen ?? '',
+    message = 'Datos actualizados.', focus = false } = {}) {
+    const s = session;
+    if (!live(s)) return;
+    clearView(view);
+    clearDashboard();
+    const ctx = dashboard = { s };
+    status('Consultando permisos y registros…');
+    try {
+      const catalog = await rpc(ctx, 'list', {}, 20000);
+      checkPrincipal(s, catalog);
+      ctx.catalog = catalog;
+      $('report-picker').append(...catalog.reports.map(item => option(item.id, item.title)));
+      renderSetup(ctx);
+      const accessible = catalog.reports.some(item => item.id === reportId);
+      if (accessible) {
+        $('report-picker').value = reportId;
+        await loadReport(reportId, editionId, message, focus);
+      } else {
+        status(message);
+        if (focus) $('report-picker').focus();
+      }
+    } catch (code) { reportError(code, ctx); }
+  }
+  $('refresh').addEventListener('click', () => refresh({ focus: true }));
+  $('report-picker').addEventListener('change', () => loadReport($('report-picker').value, '', 'Informe consultado.', true));
+  $('edition-picker').addEventListener('change', () => loadReport($('report-picker').value, $('edition-picker').value, 'Vista consultada.', true));
+
+  function exact(flow) {
+    const key = { reportId: flow.reportId };
+    if (flow.editionId !== null) Object.assign(key, { editionId: flow.editionId, source: flow.source });
+    return key;
+  }
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const sorted = list => [...(list ?? [])].sort();
+  const scope = value => [value.source, value.editionId, value.full, sorted(value.sectionIds)];
+  const authority = value => [...scope(value), value.canAssign, value.canExport, value.canActivate,
+    sorted(value.writableSectionIds), sorted(value.evidenceWritableSectionIds), sorted(value.transitions)];
+  const liveView = value => value.source === 'live';
+  function checkPrincipal(s, data) {
+    const id = data?.actor?.principalId;
+    if (typeof id !== 'string' || !id || (s.principalId && s.principalId !== id)) {
+      closeSession('No se pudo verificar el participante de esta sesión. Vuelva a ingresar.');
+      throw dead;
+    }
+    s.principalId = id;
+  }
+
+  async function loadReport(reportId, chosen = '', message = 'Informe consultado.', focus = false) {
+    const s = session;
+    if (!live(s)) return;
+    clearView(view);
+    if (!reportId) { status('Seleccione un informe.'); return; }
+    const ctx = view = { s, reportId, chosen, urls: new Set(), readers: new Set() };
+    status('Consultando informe…');
+    try {
+      const flow = await rpc(ctx, 'workflowGet', { reportId, ...(chosen ? { editionId: chosen, source: 'frozen' } : {}) }, 20000);
+      if (flow.reportId !== reportId || (chosen && (flow.source !== 'frozen' || flow.editionId !== chosen))) throw 'INTERNAL';
+      ctx.key = exact(flow);
+      const { source, ...edition } = ctx.key;
+      const [report, evidence] = await Promise.all([
+        source === 'frozen' ? rpc(ctx, 'workflowReadEdition', edition, 20000) : rpc(ctx, 'getReport', ctx.key, 20000),
+        flow.active ? rpc(ctx, 'evidenceList', ctx.key, 20000) : Promise.resolve(null),
+      ]);
+      ensure(ctx);
+      if (report.report.id !== reportId || !same(scope(flow), scope(report)) || (evidence && !same(scope(flow), scope(evidence)))) {
+        throw 'INTERNAL';
+      }
+      ctx.authority = authority(flow);
+      renderReport(ctx, flow, report, evidence?.items ?? []);
+      status(message);
+      if (focus) $('report-heading').focus();
+    } catch (code) {
+      if (code === 'INTERNAL' && valid(ctx)) closeSession('La vista cambió durante la consulta. Vuelva a ingresar.');
+      else reportError(code, ctx);
+    }
+  }
+
+  async function checkAccess() {
+    const s = session, target = view, overview = dashboard;
+    if (!live(s) || probe || document.hidden) return;
+    if (performance.now() - (s.lastProbe ?? -Infinity) < 15000) return;
+    s.lastProbe = performance.now();
+    const checking = probe = {};
+    let checkingReport = false;
+    try {
+      const list = await rpc(s, 'list', {}, 15000);
+      checkPrincipal(s, list);
+      if (!valid(dashboard)) return;
+      const previous = dashboard.catalog;
+      if (previous && (list.capabilities.registry !== previous.capabilities.registry ||
+          list.capabilities.createProgram !== previous.capabilities.createProgram ||
+          previous.reports.some(report => !list.reports.some(next => next.id === report.id)) ||
+          previous.programs.some(program => !list.programs.some(next => next.id === program.id &&
+            next.canCreateReport === program.canCreateReport)))) {
+        closeSession('Su acceso cambió. Vuelva a ingresar.');
+        return;
+      }
+      if (view === target && target?.authority) {
+        checkingReport = true;
+        const flow = await rpc(target, 'workflowGet', target.key, 15000);
+        if (!same(target.authority, authority(flow))) closeSession('Su acceso al informe cambió. Vuelva a ingresar.');
+      }
+    } catch (code) {
+      if (code === dead || !live(s)) return;
+      if (code === 'BUSY') {
+        // Contention is not revocation. Remove only the data whose access
+        // could not be confirmed, but keep the session's exact query keys.
+        if (checkingReport) {
+          if (view !== target) return;
+          clearView(target);
+        } else {
+          if (dashboard !== overview) return;
+          clearView(view);
+          clearDashboard();
+        }
+        status('El piloto está ocupado. Actualice para verificar su acceso; no repita cargas sin confirmar.');
+      } else closeSession('No se pudo confirmar su acceso.');
+    } finally {
+      if (probe === checking) probe = null;
+    }
+  }
+  setInterval(checkAccess, 45000);
+  document.addEventListener('visibilitychange', checkAccess);
+  window.addEventListener('focus', checkAccess);
+
+  function renderSetup(ctx) {
+    const host = $('setup'), { capabilities, programs, macrostructures } = ctx.catalog;
+    if (capabilities.createProgram) {
+      const panel = add(host, 'section'); panel.className = 'panel';
+      add(panel, 'h3', 'Programas');
+      const list = add(panel, 'ul');
+      for (const p of programs) add(list, 'li', `${p.name} · ID: ${p.id}`);
+      const f = form(panel, 'Alta de programa sintético', 'create-program');
+      const name = field(f.fields, 'Nombre', 'name', { required: true, maxLength: 180 });
+      const code = field(f.fields, 'Código (opcional)', 'code', { maxLength: 64 });
+      const campus = field(f.fields, 'Campus (opcional)', 'campus', { maxLength: 120 });
+      submit(f, 'Crear programa', async () => {
+        await rpc(ctx, 'createProgram', { name: name.value, code: code.value, campus: campus.value });
+        await refresh({ message: 'Programa creado.', focus: true });
+      }, ctx);
+      button(panel, 'Cargar programa sintético de ejemplo', () => perform(ctx, async () => {
+        await rpc(ctx, 'syncPrograms');
+        await refresh({ message: 'Semilla sintética consultada.', focus: true });
+      }));
+    }
+    const eligible = programs.filter(program => program.canCreateReport);
+    if (eligible.length && macrostructures.length) {
+      const panel = add(host, 'section'); panel.className = 'panel';
+      add(panel, 'h3', 'Informes');
+      const f = form(panel, 'Crear informe sintético', 'create-report');
+      const program = field(f.fields, 'Programa', 'programId', { tag: 'select', options: eligible.map(p => [p.id, p.name]) });
+      const template = field(f.fields, 'Macroestructura', 'macrostructureId', { tag: 'select',
+        options: macrostructures.map(item => [item.id, item.title]) });
+      const title = field(f.fields, 'Título', 'title', { required: true, maxLength: 200 });
+      const period = field(f.fields, 'Periodo', 'period', { required: true, maxLength: 64 });
+      const year = field(f.fields, 'Año del informe', 'reportYear', { type: 'number', min: 1000, max: 9999, required: true });
+      submit(f, 'Crear informe', async () => {
+        const report = await rpc(ctx, 'createReport', { programId: program.value, macrostructureId: template.value,
+          title: title.value, period: period.value, reportYear: Number(year.value), requestId: uuid() });
+        await refresh({ reportId: report.id, editionId: '', message: 'Informe creado.', focus: true });
+      }, ctx);
+    }
+    if (capabilities.registry) renderRegistry(ctx, host);
+  }
+
+  async function perform(context, operation, cancellable = false) {
+    if (!valid(context) || work) return;
+    const task = work = { context, cancellable };
+    try { await operation(); } catch (code) { reportError(code, context); }
+    finally { if (work === task) work = null; }
+  }
+
+  function renderRegistry(ctx, host) {
+    const panel = add(host, 'section'); panel.className = 'panel';
+    add(panel, 'h3', 'Padrón del piloto');
+    const code = add(panel, 'div'), roster = add(panel, 'div');
+    let rosterRequest = 0, codeTimer;
+    ctx.forgetCode = () => { clearTimeout(codeTimer); code.replaceChildren(); };
+    const show = async (message = 'Padrón consultado.', focus = true) => {
+      const generation = ++rosterRequest;
+      const data = await rpc(ctx, 'registryList', {}, 20000);
+      if (generation !== rosterRequest) return;
+      roster.replaceChildren();
+      const header = add(roster, 'h4', 'Participantes prerregistrados'); header.tabIndex = -1;
+      for (const person of data.principals) renderPerson(person);
+      if (!data.principals.length) para(roster, 'Sin participantes visibles.');
+      if (focus) header.focus();
+      status(message);
+    };
+    const mutate = async (action, values) => {
+      ctx.forgetCode();
+      const receipt = await rpc(ctx, 'registryMutate', { action, requestId: uuid(), ...values });
+      if (action === 'issueAdmission' && value32(receipt.admissionCode) && receipt.expiresAt > Date.now()) {
+        const instructions = para(code, 'Código de un solo resultado. Entréguelo por el canal aprobado; no lo incluya en una URL.');
+        instructions.tabIndex = -1;
+        add(code, 'p', receipt.admissionCode).className = 'secret';
+        button(code, 'Ocultar código', () => ctx.forgetCode());
+        codeTimer = setTimeout(ctx.forgetCode, Math.min(receipt.expiresAt - Date.now(), 120000));
+      }
+      await show('Operación de padrón confirmada.', !code.childElementCount);
+      if (code.childElementCount) code.firstElementChild.focus();
+    };
+    const invite = form(panel, 'Prerregistro', 'preregister-form');
+    const email = field(invite.fields, 'Correo Gmail exacto del participante', 'email', { type: 'email', maxLength: 254, required: true });
+    submit(invite, 'Prerregistrar', async () => { const value = email.value; email.value = ''; await mutate('preregister', { email: value }); }, ctx);
+    button(panel, 'Consultar padrón', () => perform(ctx, async () => { ctx.forgetCode(); await show(); }));
+
+    function renderPerson(person) {
+      const row = add(roster, 'article');
+      add(row, 'h4', `${person.email} · ${person.status}`);
+      para(row, `ID: ${person.id}`);
+      if (person.pendingSub) para(row, `Identificador observado: ${person.pendingSub}`);
+      const operations = form(row, 'Operación sobre esta cuenta');
+      const options = [];
+      if (['pending', 'bound'].includes(person.status)) options.push(['issueAdmission', 'Emitir o rotar código']);
+      if (person.status === 'pending' && person.pendingSub) options.push(['bind', 'Vincular identidad observada']);
+      if (person.status === 'bound') options.push(['suspend', 'Suspender ingreso']);
+      if (person.status === 'suspended') options.push(['restore', 'Restaurar sin reasignar identidad']);
+      if (person.status !== 'revoked') options.push(['revoke', 'Revocar definitivamente']);
+      if (options.length) {
+        const action = field(operations.fields, 'Acción', 'action', { tag: 'select', options: [['', 'Seleccione una acción'], ...options], required: true });
+        const confirmed = field(operations.fields, 'Confirmo esta acción sobre el participante indicado', 'confirm', { type: 'checkbox', required: true });
+        submit(operations, 'Confirmar operación', async () => {
+          confirmed.checked = false;
+          const values = { principalId: person.id };
+          if (action.value === 'bind') values.sub = person.pendingSub;
+          await mutate(action.value, values);
+        }, ctx);
+      } else operations.f.remove();
+      if (!['pending', 'bound', 'suspended'].includes(person.status)) return;
+      const grants = form(row, 'Permisos por ámbito');
+      para(grants.fields, 'Use los IDs exactos del programa, informe y sección. Guardar reemplaza la lista completa; vaciarla retira todos los permisos.');
+      para(grants.fields, 'Administración no lleva IDs. Coordinación y aprobación requieren programa (informe opcional). Revisión requiere programa e informe. Responsable requiere los tres. Consulta admite programa, informe o sección con sus padres.');
+      const rows = add(grants.fields, 'div');
+      const roles = [['admin', 'Administración'], ['coordination', 'Coordinación'], ['author', 'Responsable'],
+        ['reviewer', 'Revisión'], ['approver', 'Aprobación'], ['reader', 'Consulta']];
+      const append = (initial = {}, focusRow = false) => {
+        if (rows.childElementCount >= 24) { status('El padrón admite hasta 24 permisos por participante.'); return; }
+        const group = add(rows, 'fieldset');
+        add(group, 'legend', 'Permiso');
+        const role = field(group, 'Rol', 'role', { tag: 'select', options: roles, value: initial.role || 'reader' });
+        for (const [label, key] of [['ID de programa', 'programId'], ['ID de informe', 'reportId'], ['ID de sección', 'sectionId']]) {
+          field(group, label, key, { value: initial[key] || '', maxLength: 160 });
+        }
+        button(group, 'Quitar permiso de la lista', () => { group.remove(); addGrant.focus(); });
+        if (focusRow) role.focus();
+      };
+      const addGrant = button(grants.fields, 'Agregar permiso', () => append({}, true));
+      person.grants.forEach(grant => append(grant));
+      field(grants.fields, 'Confirmo el reemplazo de la lista de permisos', 'confirmGrants', { type: 'checkbox', required: true });
+      submit(grants, 'Guardar permisos', async () => {
+        const values = Array.from(rows.children, group => Object.fromEntries(
+          [...group.querySelectorAll('[name]')].map(input => [input.name, input.value.trim()]).filter(([, value]) => value)));
+        await mutate('setGrants', { principalId: person.id, grants: values });
+      }, ctx);
+    }
+  }
+
+  function command(ctx, flow, fields) {
+    return { reportId: ctx.reportId, editionId: flow.editionId, expectedRevision: flow.revision, operationId: uuid(), ...fields };
+  }
+  async function mutateReport(ctx, action, payload, { current = false } = {}) {
+    await rpc(ctx, action, payload);
+    const message = 'Operación confirmada. Vista actualizada.';
+    // A decision may move this person out of the workflow. Re-read the
+    // authorized report list instead of assuming access to the next state.
+    if (current) await refresh({ reportId: ctx.reportId, editionId: '', message, focus: true });
+    else await loadReport(ctx.reportId, ctx.chosen, message, true);
+  }
+
+  const transitions = new Map([
+    ['submit', 'Enviar a revisión'], ['return', 'Devolver'], ['validate', 'Validar'],
+    ['approve', 'Aprobar'], ['consolidate', 'Consolidar'], ['correct', 'Abrir corrección'],
+  ]);
+  const formats = new Map([
+    ['docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'], ['pdf', 'application/pdf'],
+  ]);
+  const evidenceExtensions = new Map([
+    ['application/pdf', 'pdf'], ['image/png', 'png'], ['image/jpeg', 'jpg'],
+    ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'docx'],
+    ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'xlsx'],
+  ]);
+  function renderReport(ctx, flow, report, evidence) {
+    const host = $('report-view'), editions = $('edition-picker');
+    const label = flow.source === 'frozen' ? `Última vista disponible (${flow.state || 'envío fijo'})` : 'Vista actual disponible';
+    editions.append(option('', label), ...flow.editions.map(item =>
+      option(item.editionId, `Envío fijo · ${item.state} · ${item.submittedAt || item.editionId}`)));
+    editions.value = ctx.chosen;
+    $('edition-label').hidden = !flow.editions.length;
+    const title = add(host, 'h3', report.report.title); title.id = 'report-heading'; title.tabIndex = -1;
+    para(host, `${liveView(flow) ? 'Trabajo vivo' : 'Envío fijo'} · ${flow.state ?? 'flujo no activado'}`);
+    if (report.report.macrostructureTitle) para(host, `Macroestructura: ${report.report.macrostructureTitle}`);
+    para(host, `ID de programa: ${report.report.programId} · ID de informe: ${ctx.reportId}`);
+    if (flow.editionId) para(host, `ID de edición: ${flow.editionId}`);
+    if (flow.reviewer) para(host, `Revisión designada: ${flow.reviewer.email}`);
+    if (flow.canActivate && flow.reviewerCandidates.length) {
+      const f = form(host, 'Activar el flujo', 'activate-form');
+      const reviewer = field(f.fields, 'Persona revisora', 'reviewerId', { tag: 'select',
+        options: flow.reviewerCandidates.map(p => [p.id, p.email]) });
+      submit(f, 'Activar', () => mutateReport(ctx, 'workflowActivate', {
+        reportId: ctx.reportId, reviewerId: reviewer.value, operationId: uuid(),
+      }), ctx);
+    }
+    const allowed = flow.transitions.filter(transition => transitions.has(transition));
+    if (allowed.length) {
+      const f = form(host, 'Decisión sobre la edición', 'transition-form');
+      const decision = field(f.fields, 'Transición', 'transition', { tag: 'select',
+        options: allowed.map(transition => [transition, transitions.get(transition)]) });
+      const obs = field(f.fields, 'Observación (obligatoria para devolución)', 'observation', { tag: 'textarea', rows: 2, maxLength: 2000 });
+      const sync = () => { obs.required = decision.value === 'return'; };
+      decision.addEventListener('change', sync); sync();
+      submit(f, 'Confirmar transición', () => mutateReport(ctx, 'workflowTransition', command(ctx, flow, {
+        transition: decision.value, ...(obs.value.trim() ? { observation: obs.value } : {}),
+      }), { current: true }), ctx);
+    }
+    const caps = dashboard.catalog.capabilities;
+    if (flow.canExport && flow.source === 'frozen') {
+      const controls = add(host, 'div'); controls.className = 'controls';
+      for (const [format, mime] of formats) {
+        button(controls, `Generar ${format.toUpperCase()} de la edición fija`, () => download(ctx,
+          'exportDocument', { reportId: ctx.reportId, editionId: flow.editionId, format },
+          caps.maxExportBytes, `edicion-siac.${format}`, mime), `export-${format}`);
+      }
+    }
+    ctx.recovery = add(host, 'div');
+    ctx.recovery.id = 'evidence-recovery';
+    for (const section of report.sections) renderSection(ctx, host, flow, section, caps);
+    renderEvidence(ctx, host, flow, evidence, report.sections, caps);
+    renderPendingEvidence(ctx);
+  }
+
+  function renderSection(ctx, host, flow, section, caps) {
+    const area = add(host, 'article');
+    add(area, 'h4', section.title);
+    para(area, `ID de sección: ${section.id}${section.dueDate ? ` · Fecha límite: ${section.dueDate}` : ''}`);
+    if (section.guidance) para(area, section.guidance);
+    if (liveView(flow) && flow.canAssign) {
+      const f = form(area, 'Asignar responsables', `assign-${section.id}`);
+      const list = field(f.fields, 'Responsables elegibles (selección múltiple)', 'assignees', { tag: 'select', multiple: true, size: 4,
+        options: (section.assigneeCandidates ?? []).map(p => [p.id, p.email]) });
+      for (const choice of list.options) choice.selected = (section.assignees ?? []).some(p => p.id === choice.value);
+      const date = field(f.fields, 'Vencimiento', 'dueDate', { type: 'date', value: section.dueDate ?? '' });
+      submit(f, 'Guardar asignación', () => mutateReport(ctx, 'workflowAssign', command(ctx, flow, {
+        sectionId: section.id, assignees: Array.from(list.selectedOptions, option => option.value), dueDate: date.value || null,
+      })), ctx);
+    }
+    if (flow.active && liveView(flow) && section.canEdit && flow.writableSectionIds.includes(section.id)) {
+      const f = form(area, 'Editar contenido', `content-${section.id}`);
+      const text = field(f.fields, 'Contenido de la sección', 'content', { tag: 'textarea', rows: 6, value: section.content, maxLength: 6000 });
+      submit(f, 'Guardar texto', () => mutateReport(ctx, 'saveContent', command(ctx, flow, {
+        sectionId: section.id, revision: section.revision, content: text.value,
+      })), ctx);
+    } else para(area, section.content || 'Sin contenido.').className = 'prose';
+    for (const item of section.tables) {
+      const wrapper = add(area, 'div'); wrapper.className = 'scroll';
+      const table = add(wrapper, 'table');
+      add(table, 'caption', item.title);
+      const headings = add(add(table, 'thead'), 'tr');
+      item.headers.forEach(text => { add(headings, 'th', text).scope = 'col'; });
+      const body = add(table, 'tbody');
+      item.rows.forEach(row => { const tr = add(body, 'tr'); row.forEach(text => add(tr, 'td', text)); });
+    }
+    if (section.references.length) {
+      para(area, 'Referencias');
+      const list = add(area, 'ul');
+      for (const r of section.references) add(list, 'li', `${r.title}${r.url ? ` — ${r.url}` : ''}`);
+    }
+    if (flow.active && liveView(flow) && section.canEditMaterials && flow.writableSectionIds.includes(section.id)) materials(ctx, area, flow, section);
+    if (flow.active && liveView(flow) && flow.evidenceWritableSectionIds.includes(section.id)) uploads(ctx, area, flow, section.id, caps);
+  }
+
+  function appendRow(host, values, onRemove, focusRow, original = null) {
+    const row = add(host, 'fieldset');
+    row.dataset.origin = original === null ? '' : String(original);
+    add(row, 'legend', 'Fila');
+    const fields = values.map(([title, value, extra], i) => field(row, title, `cell${i}`, { value, ...extra }));
+    button(row, 'Quitar fila', () => { row.remove(); onRemove.focus(); });
+    if (focusRow) fields[0].focus();
+    return row;
+  }
+  const rowsOf = host => Array.from(host.children, row => ({
+    origin: row.dataset.origin === '' ? null : Number(row.dataset.origin),
+    values: Array.from(row.querySelectorAll('input, textarea'), input => input.value),
+  }));
+  function materials(ctx, area, flow, section) {
+    const f = form(area, 'Editar tablas de origen y referencias', `materials-${section.id}`);
+    para(f.fields, 'Se reemplazan sólo las tablas editables y las referencias visibles de esta sección.');
+    const descriptors = section.tableTemplates.filter(item => item.canEdit);
+    const tableRows = descriptors.map(template => {
+      const group = add(f.fields, 'fieldset');
+      add(group, 'legend', `${template.title} · ancla ${template.anchorId}`);
+      const rows = add(group, 'div');
+      const append = (values, focusRow, original) => {
+        if (rows.childElementCount >= 50) { status('Máximo 50 filas por tabla.'); return; }
+        appendRow(rows, template.headers.map((header, i) => [header, values[i] ?? '',
+          { tag: 'textarea', rows: 2, maxLength: 1000 }]), addButton, focusRow, original);
+      };
+      const addButton = button(group, 'Agregar fila', () => append([], true));
+      const saved = section.savedTables.find(table => table.templateId === template.id);
+      saved?.rows.forEach((row, index) => append(row, false, index));
+      return { templateId: template.id, rows };
+    });
+    const refs = add(f.fields, 'fieldset');
+    add(refs, 'legend', 'Referencias');
+    const references = add(refs, 'div');
+    const appendRef = (title, url, focusRow, original) => {
+      if (references.childElementCount >= 30) { status('Máximo 30 referencias.'); return; }
+      appendRow(references, [['Título', title, { maxLength: 200, required: true }],
+        ['URL HTTPS (opcional)', url, { type: 'url', maxLength: 2048 }]], addRef, focusRow, original);
+    };
+    para(refs, 'Los valores que no se muestran se conservan en la fila original aunque cambie otro campo. Quitar una fila sí elimina esa referencia.');
+    const addRef = button(refs, 'Agregar referencia', () => appendRef('', '', true));
+    section.references.forEach((reference, index) => appendRef(reference.title, reference.url ?? '', false, index));
+    submit(f, 'Guardar materiales', () => {
+      const tables = tableRows.map(({ templateId, rows }) => ({ templateId, rows: rowsOf(rows) })).filter(table => table.rows.length);
+      const refs = rowsOf(references);
+      return mutateReport(ctx, 'saveMaterials', command(ctx, flow, {
+        sectionId: section.id, revision: section.revision,
+        tables: tables.map(({ templateId, rows }) => ({ templateId, rows: rows.map(row => row.values) })),
+        references: refs.map(({ values: [title, url] }) => ({ title, ...(url.trim() ? { url } : {}) })),
+        origins: {
+          tables: tables.map(({ templateId, rows }) => ({ templateId, rowIndices: rows.map(row => row.origin) })),
+          references: refs.map(row => row.origin),
+        },
+      }));
+    }, ctx);
+  }
+
+  function readFile(ctx, file) {
+    return new Promise((resolve, reject) => {
+      ensure(ctx);
+      const reader = new FileReader();
+      ctx.readers.add(reader);
+      reader.addEventListener('loadend', () => {
+        ctx.readers.delete(reader);
+        const bytes = reader.result instanceof ArrayBuffer ? new Uint8Array(reader.result) : null;
+        try {
+          ensure(ctx);
+          if (!bytes || bytes.length !== file.size) throw 'INVALID_INPUT';
+          resolve(b64(bytes));
+        } catch (code) { reject(code); }
+        finally { bytes?.fill(0); }
+      }, { once: true });
+      try { reader.readAsArrayBuffer(file); }
+      catch (_) { ctx.readers.delete(reader); reject('INVALID_INPUT'); }
+    });
+  }
+  function uploads(ctx, host, flow, sectionId, caps) {
+    const f = form(host, 'Adjuntar evidencia de archivo', `upload-${sectionId}`);
+    f.fields.dataset.evidenceUpload = '';
+    const title = field(f.fields, 'Título del anexo', 'title', { required: true, maxLength: 200 });
+    const file = field(f.fields, `Archivo de prueba (hasta ${caps.maxUploadBytes} bytes)`, 'file', {
+      type: 'file', accept: caps.uploadMimeTypes.join(','), required: true,
+    });
+    submit(f, 'Subir evidencia', async () => {
+      if (pendingEvidence(ctx)) { status(unknownEvidence); return; }
+      let selected = file.files[0];
+      file.value = '';
+      if (!selected || !selected.size || selected.size > caps.maxUploadBytes ||
+          !caps.uploadMimeTypes.includes(selected.type)) throw 'UNSUPPORTED_MEDIA_TYPE';
+      const keys = command(ctx, flow, { sectionIds: [sectionId], title: title.value });
+      let base64 = await readFile(ctx, selected);
+      ensure(ctx);
+      const key = recoveryScope(ctx);
+      if (!key || ctx.s.pendingEvidence.has(key)) { status(unknownEvidence); return; }
+      // Only the lookup tuple lives beyond the request. Do not retain the
+      // upload command or bytes for a resubmission.
+      const { reportId, editionId, expectedRevision, operationId } = keys;
+      ctx.s.pendingEvidence.set(key, { reportId, editionId, expectedRevision, operationId });
+      renderPendingEvidence(ctx);
+      const waiting = rpc(ctx, 'evidenceUpload', { command: keys, fileName: selected.name, mimeType: selected.type, base64 });
+      selected = null;
+      base64 = '';
+      try {
+        const receipt = await waiting;
+        if (receipt?.reportId !== reportId || receipt.editionId !== editionId ||
+            receipt.operationId !== operationId || receipt.revision !== expectedRevision + 1) {
+          status(unknownEvidence);
+          return;
+        }
+        ctx.s.pendingEvidence.delete(key);
+        await loadReport(ctx.reportId, ctx.chosen, 'Carga confirmada. Evidencias actualizadas.', true);
+      } catch (code) {
+        ensure(ctx);
+        if (code === 'INVALID_INPUT' || code === 'UNSUPPORTED_MEDIA_TYPE') {
+          ctx.s.pendingEvidence.delete(key);
+          renderPendingEvidence(ctx);
+          throw code;
+        }
+        status(unknownEvidence);
+      }
+    }, ctx);
+    const link = form(host, 'Registrar evidencia de enlace (sin abrir sitios externos)');
+    const linkTitle = field(link.fields, 'Título del enlace', 'title', { required: true, maxLength: 200 });
+    const url = field(link.fields, 'URL HTTPS del enlace de prueba', 'url', { type: 'url', required: true, maxLength: 2048 });
+    submit(link, 'Registrar enlace', () => mutateReport(ctx, 'evidenceLink', command(ctx, flow,
+      { title: linkTitle.value, url: url.value, sectionIds: [sectionId] })), ctx);
+  }
+
+  const unknownEvidence = 'La carga sigue sin confirmar. La ausencia de confirmación no demuestra que no se escribió. No vuelva a cargarla.';
+  const recoveryScope = ctx => ctx.key?.editionId && ctx.s.principalId && ['live', 'frozen'].includes(ctx.key.source)
+    ? JSON.stringify([ctx.s.principalId, ctx.reportId, ctx.key.editionId, ctx.key.source]) : null;
+  const pendingEvidence = ctx => ctx.s.pendingEvidence.get(recoveryScope(ctx));
+  function renderPendingEvidence(ctx) {
+    ensure(ctx);
+    const tuple = pendingEvidence(ctx);
+    ctx.recovery.replaceChildren();
+    for (const fields of $('report-view').querySelectorAll('[data-evidence-upload]')) fields.disabled = Boolean(tuple);
+    if (!tuple) return;
+    para(ctx.recovery, 'Hay una carga pendiente de confirmación en esta edición. Consulte el acuse; la carga no se reenviará.');
+    button(ctx.recovery, 'Consultar confirmación de carga', () => perform(ctx, async () => {
+      try {
+        status('Consultando el acuse exacto…');
+        const result = await rpc(ctx, 'evidenceOperationStatus', tuple, 20000);
+        if (result?.committed === true) {
+          ctx.s.pendingEvidence.delete(recoveryScope(ctx));
+          await loadReport(ctx.reportId, ctx.chosen, 'Carga confirmada. Evidencias actualizadas.', true);
+        } else status(unknownEvidence);
+      } catch (_) {
+        if (valid(ctx)) status(unknownEvidence);
+      }
+    }, true), 'check-evidence-upload');
+  }
+
+  function renderEvidence(ctx, host, flow, evidence, sections, caps) {
+    if (!flow.active) return;
+    add(host, 'h4', 'Evidencias de esta vista');
+    if (!evidence.length) { para(host, 'No hay evidencias visibles.'); return; }
+    const list = add(host, 'ul');
+    for (const item of evidence) {
+      const entry = add(list, 'li');
+      para(entry, `${item.title} · ${item.sectionIds.map(id => sections.find(s => s.id === id)?.title ?? id).join(', ')}`);
+      if (item.kind === 'link' && item.url) para(entry, item.url).className = 'prose';
+      const extension = evidenceExtensions.get(item.mimeType);
+      if (item.kind === 'blob' && item.canDownload && flow.editionId && extension && caps.uploadMimeTypes.includes(item.mimeType) &&
+          Number.isSafeInteger(item.byteLength) && item.byteLength > 0 && item.byteLength <= caps.maxDownloadBytes) {
+        // The server grants binary access to a binding, not every displayed section.
+        // With multiple bindings the exact-version query lets the server pick a permitted one.
+        const section = item.sectionIds.length === 1 ? { sectionId: item.sectionIds[0] } : {};
+        button(entry, 'Descargar evidencia', () => download(ctx, 'evidenceDownload', {
+          ...ctx.key, ...section, evidenceId: item.evidenceId, versionId: item.versionId,
+        }, caps.maxDownloadBytes, `evidencia.${extension}`, item.mimeType, item.byteLength), `download-${item.evidenceId}-${item.versionId}`);
+      }
+    }
+  }
+
+  function download(ctx, action, payload, limit, expectedName, mime, expectedLength) {
+    return perform(ctx, async () => {
+      status('Preparando descarga de custodia privada…');
+      const data = await rpc(ctx, action, payload, 300000);
+      ensure(ctx);
+      const { base64, mimeType, filename, byteLength } = data;
+      if (!Number.isSafeInteger(limit) || limit < 1 || typeof base64 !== 'string' || !base64.length ||
+          base64.length > Math.ceil(limit / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64) ||
+          mimeType !== mime || expectedName !== filename ||
+          (expectedLength !== undefined && byteLength !== expectedLength)) throw 'INVALID_INPUT';
+      const decoded = atob(base64);
+      if (!decoded.length || decoded.length > limit || (byteLength !== undefined && decoded.length !== byteLength) ||
+          btoa(decoded) !== base64) throw 'INVALID_INPUT';
+      const bytes = Uint8Array.from(decoded, char => char.charCodeAt(0));
+      let objectUrl;
+      try { objectUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' })); }
+      finally { bytes.fill(0); }
+      ctx.urls.add(objectUrl);
+      const anchor = el('a');
+      anchor.href = objectUrl;
+      anchor.download = filename;
+      try {
+        ensure(ctx);
+        anchor.click();
+        status('Descarga solicitada al navegador.');
+      } finally {
+        anchor.removeAttribute('href');
+        setTimeout(() => { if (ctx.urls.delete(objectUrl)) URL.revokeObjectURL(objectUrl); }, 1000);
+      }
+    }, true);
+  }
+})();
+</script>

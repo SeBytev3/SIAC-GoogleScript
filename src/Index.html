@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SIAC Autoevaluación</title>
+  <?!= include_('Styles'); ?>
+</head>
+<body>
+  <a class="skip" href="#main">Saltar al contenido</a>
+  <header class="masthead">
+    <div class="shell masthead-content">
+      <div>
+        <p class="eyebrow mast-label">Sistema interno de aseguramiento de la calidad</p>
+        <h1>SIAC Autoevaluación</h1>
+        <p>Espacio de trabajo para construir informes por programa.</p>
+      </div>
+      <div class="session">
+        <p id="session-label">Cargando sesión…</p>
+        <div id="demo-controls" hidden>
+          <label for="demo-actor">Simular identidad</label>
+          <select id="demo-actor">
+            <option value="coordinacion@example.test">Coordinación de prueba</option>
+            <option value="responsable@example.test">Responsable de prueba</option>
+            <option value="colaborador@example.test">Segundo colaborador de prueba</option>
+            <option value="revisor@example.test">Revisor de prueba</option>
+          </select>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell" id="main" tabindex="-1">
+    <div class="intro-line"><p id="mode-note" class="tag" hidden>Demostración local · registre solo contenido ficticio</p></div>
+    <p id="status" class="notice" role="status" aria-live="polite" tabindex="-1">Cargando espacio de trabajo…</p>
+    <p id="error" class="notice error" role="alert" tabindex="-1" hidden></p>
+
+    <section id="capabilities-recovery" class="panel" aria-labelledby="capabilities-heading" hidden>
+      <h2 id="capabilities-heading">Espacio de trabajo no disponible</h2>
+      <p class="notice error" role="alert">El servidor anunció un perfil de Workspace no compatible. Los informes y las acciones están bloqueados. Use Actualizar para volver a comprobar el perfil.</p>
+      <button id="refresh-capabilities" type="button" class="secondary">Actualizar</button>
+    </section>
+
+    <div id="workspace" hidden>
+      <div id="setup" class="setup-grid" hidden>
+        <section class="panel" aria-labelledby="program-heading">
+          <p class="eyebrow step-label">01 / Programa académico</p>
+          <h2 id="program-heading">Registrar un programa</h2>
+          <form id="program-form">
+            <label for="program-code">Código interno (opcional)</label>
+            <input id="program-code" name="code" maxlength="64">
+            <label for="program-name">Nombre del programa</label>
+            <input id="program-name" name="name" maxlength="180" required>
+            <label for="program-campus">Campus (opcional)</label>
+            <input id="program-campus" name="campus" maxlength="120">
+            <button type="submit">Crear programa</button>
+          </form>
+          <button id="sync-programs" type="button" class="secondary sync-programs">Sincronizar listado de Planeación</button>
+        </section>
+        <section class="panel" aria-labelledby="create-heading">
+          <p class="eyebrow step-label">02 / Macroestructura e informe</p>
+          <h2 id="create-heading">Abrir un informe nuevo</h2>
+          <form id="report-form">
+            <div class="form-grid">
+              <div>
+                <label for="program-search">Buscar programa</label>
+                <input id="program-search" type="search" placeholder="Ej. Ingeniería" aria-controls="report-program">
+              </div>
+              <div>
+                <label for="report-program">Programa académico</label>
+                <select id="report-program" name="programId" aria-describedby="program-count" required></select>
+                <p id="program-count" class="muted" role="status"></p>
+              </div>
+              <div>
+                <label for="report-macro">Macroestructura</label>
+                <select id="report-macro" name="macrostructureId" aria-describedby="macro-note" required></select>
+                <p id="macro-note" class="meta-note muted">Elija la macroestructura para este informe.</p>
+              </div>
+              <div>
+                <label for="report-title">Título del informe</label>
+                <input id="report-title" name="title" maxlength="200" required>
+              </div>
+              <div>
+                <label for="report-year">Año del informe</label>
+                <input id="report-year" name="reportYear" inputmode="numeric" pattern="[1-9][0-9]{3}" maxlength="4" placeholder="Ej. 2026" required>
+              </div>
+              <div>
+                <label for="report-period">Periodo de evaluación</label>
+                <input id="report-period" name="period" maxlength="64" placeholder="Ej. 2023–2025" required>
+              </div>
+            </div>
+            <button id="create-report" type="submit">Crear informe y secciones</button>
+          </form>
+        </section>
+      </div>
+
+      <section class="panel report-picker" aria-labelledby="open-heading">
+        <div>
+          <p class="eyebrow step-label">03 / Diligenciamiento</p>
+          <h2 id="open-heading">Informes disponibles</h2>
+        </div>
+        <div class="report-pick-controls">
+          <label for="open-report">Informe de trabajo</label>
+          <select id="open-report"></select>
+          <button type="button" id="refresh" class="secondary">Actualizar</button>
+        </div>
+      </section>
+
+      <aside id="evidence-recovery" class="panel" aria-labelledby="evidence-recovery-heading" hidden>
+        <h2 id="evidence-recovery-heading" tabindex="-1">Cargas pendientes de confirmación</h2>
+        <p class="muted">Consultar el acuse no vuelve a cargar el archivo. No inicie otra carga en el mismo informe mientras el resultado siga pendiente.</p>
+        <p id="evidence-recovery-lifetime" class="muted" hidden>La recuperación solo está disponible mientras esta página siga abierta. Consulte el acuse antes de cerrar o recargar la pestaña.</p>
+        <ul id="evidence-recovery-list" class="workflow-list"></ul>
+      </aside>
+
+      <section id="report-space" class="panel report-space" aria-labelledby="active-report" hidden>
+        <header class="report-bar">
+          <div>
+            <p id="report-context" class="eyebrow"></p>
+            <h2 id="active-report" tabindex="-1"></h2>
+            <p id="report-timing" class="meta-note"></p>
+            <p id="report-macro-details" class="meta-note muted"></p>
+          </div>
+          <div id="document-actions" class="document-actions" hidden>
+            <button id="generate-draft" class="secondary" type="button">Generar borrador TXT</button>
+            <button id="export-docx" type="button">Descargar Word (.docx)</button>
+            <button id="export-pdf" type="button">Descargar PDF</button>
+            <p id="export-note" class="muted export-note" role="status" hidden></p>
+          </div>
+        </header>
+        <section id="workflow-space" class="workflow-space" aria-labelledby="workflow-heading" hidden>
+          <p id="workflow-mode" class="eyebrow step-label">Flujo provisional · solo piloto</p>
+          <h3 id="workflow-heading">Seguimiento y revisión</h3>
+          <form id="workflow-activate" hidden>
+            <label for="workflow-reviewer">Revisor designado</label>
+            <select id="workflow-reviewer" name="reviewerEmail" required></select>
+            <p id="workflow-reviewer-empty" class="muted" hidden>No hay identidades elegibles para revisar este informe.</p>
+            <button id="workflow-activate-button" type="submit">Activar flujo provisional</button>
+          </form>
+          <div id="workflow-active" hidden>
+            <div class="form-grid workflow-overview">
+              <div>
+                <p id="workflow-summary" class="notice"></p>
+                <label for="workflow-edition">Vista de la edición</label>
+                <select id="workflow-edition" aria-describedby="workflow-edition-note"></select>
+                <p id="workflow-edition-note" class="muted" role="status"></p>
+                <ul id="workflow-decisions" class="workflow-list"></ul>
+              </div>
+              <div id="workflow-action-area" hidden>
+                <form id="workflow-transition">
+                  <label for="workflow-action">Acción disponible</label>
+                  <select id="workflow-action" name="transition" required></select>
+                  <div id="workflow-observation-field" hidden>
+                    <label for="workflow-observation">Observación o motivo</label>
+                    <textarea id="workflow-observation" name="observation" maxlength="2000" rows="3"></textarea>
+                  </div>
+                  <button type="submit">Confirmar acción</button>
+                </form>
+              </div>
+            </div>
+            <details id="workflow-progress">
+              <summary>Completitud de secciones visibles</summary>
+              <p id="workflow-progress-count" class="muted"></p>
+              <ul id="workflow-pending" class="workflow-list"></ul>
+            </details>
+            <details>
+              <summary id="workflow-notifications-label">Notificaciones simuladas (sin correo)</summary>
+              <ul id="workflow-notifications" class="workflow-list"></ul>
+            </details>
+            <details>
+              <summary>Historial del flujo</summary>
+              <ul id="workflow-history" class="workflow-list"></ul>
+            </details>
+            <section id="workflow-snapshot" aria-labelledby="workflow-snapshot-heading" hidden>
+              <h4 id="workflow-snapshot-heading" tabindex="-1">Envío fijo para revisión</h4>
+              <div id="workflow-snapshot-content"></div>
+            </section>
+          </div>
+        </section>
+        <div id="work-grid" class="work-grid">
+          <nav class="index" aria-labelledby="section-heading">
+            <h3 id="section-heading">Índice de secciones</h3>
+            <p id="section-count" class="muted"></p>
+            <label for="section-search">Buscar secciones</label>
+            <input id="section-search" type="search" placeholder="Ej. Investigación">
+            <ol id="sections" class="section-list" role="list"></ol>
+            <p id="no-sections" class="muted" hidden>No hay secciones que coincidan.</p>
+          </nav>
+          <div class="editor">
+            <p id="choose-section" class="muted">Seleccione una sección en el índice para ver o editar su contenido.</p>
+            <section id="section-detail" aria-labelledby="section-title" hidden>
+              <p id="section-path" class="eyebrow step-label"></p>
+              <h3 id="section-title" tabindex="-1"></h3>
+              <p id="assignment-state" class="muted"></p>
+              <aside id="write-recovery" class="notice" aria-label="Comparar revisión guardada" hidden>
+                <p>El guardado no se pudo confirmar. Su edición local permanece intacta. Consulte lo guardado antes de volver a escribir.</p>
+                <button id="inspect-revision" class="secondary" type="button">Consultar revisión guardada</button>
+                <button id="retry-revision" class="secondary" type="button" hidden>Reintentar la misma escritura</button>
+                <pre id="saved-revision" hidden></pre>
+                <button id="adopt-revision" class="secondary" type="button" hidden>Continuar desde esa revisión</button>
+              </aside>
+              <details id="guide" hidden>
+                <summary>Guía de la macroestructura</summary>
+                <p id="guidance"></p>
+              </details>
+              <form id="assignment-form" class="assignment" hidden>
+                <div class="form-grid">
+                  <div>
+                    <label for="assignee">Responsable</label>
+                    <select id="assignee" name="assignee" required></select>
+                  </div>
+                  <div>
+                    <label for="due-date">Fecha límite (opcional)</label>
+                    <input id="due-date" type="date" name="dueDate">
+                  </div>
+                </div>
+                <button type="submit" class="secondary">Guardar asignación</button>
+              </form>
+              <form id="workflow-assignment" class="assignment" hidden>
+                <fieldset>
+                  <legend>Responsables de la sección</legend>
+                  <div id="workflow-assignees" class="check-list"></div>
+                </fieldset>
+                <label for="workflow-due">Fecha límite (opcional)</label>
+                <input id="workflow-due" type="date" name="dueDate">
+                <button type="submit" class="secondary">Guardar responsables y fecha</button>
+              </form>
+              <form id="content-form">
+                <label for="content">Contenido de la sección</label>
+                <textarea id="content" name="content" rows="9" maxlength="6000" aria-describedby="edit-note"></textarea>
+                <p id="edit-note" class="muted"></p>
+                <button id="save-content" type="submit">Guardar contenido</button>
+              </form>
+              <details id="section-materials">
+                <summary>Tablas y referencias de evidencia</summary>
+                <form id="materials-form">
+                  <p class="muted">Pegue filas desde una hoja de cálculo o separe las celdas con <code>|</code>. Use <code>\|</code> para escribir una barra dentro de una celda. Deje en blanco los datos que no tenga.</p>
+                  <div id="material-tables"></div>
+                  <label for="material-references">Referencias de evidencia</label>
+                  <textarea id="material-references" rows="4" aria-describedby="reference-help"></textarea>
+                  <p id="reference-help" class="muted">Una referencia por línea: título o título <code>|</code> enlace HTTPS. No se cargan archivos desde este campo ni se validan enlaces externos.</p>
+                  <button id="save-materials" type="submit">Guardar tablas y referencias</button>
+                </form>
+              </details>
+            </section>
+          </div>
+        </div>
+        <section id="evidence-space" class="workflow-space" aria-labelledby="evidence-heading" hidden>
+          <h3 id="evidence-heading">Evidencias y anexos</h3>
+          <p id="evidence-binary-note" class="muted" hidden>La carga y descarga de archivos no están habilitadas. Puede consultar las evidencias visibles.</p>
+          <form id="evidence-search-form" class="evidence-search">
+            <div>
+              <label for="evidence-query">Buscar evidencias</label>
+              <input id="evidence-query" name="query" type="search" maxlength="200" placeholder="Título, autor o metadatos">
+            </div>
+            <button type="submit" class="secondary">Buscar</button>
+          </form>
+          <p id="evidence-status" role="status" class="muted"></p>
+          <div id="evidence-results"></div>
+          <form id="evidence-attach-form" class="assignment" aria-labelledby="evidence-attach-title" hidden>
+            <h4 id="evidence-attach-title" tabindex="-1"></h4>
+            <p class="muted">Se usará la versión seleccionada, sin cargar otro archivo ni reemplazar vínculos existentes.</p>
+            <fieldset>
+              <legend>Secciones destino (marque al menos una)</legend>
+              <div id="evidence-attach-sections" class="check-list"></div>
+            </fieldset>
+            <div class="evidence-toolbar">
+              <button id="evidence-attach-submit" type="submit">Vincular versión</button>
+              <button id="evidence-attach-cancel" type="button" class="secondary">Cancelar vínculo</button>
+            </div>
+          </form>
+          <details id="evidence-writer" hidden>
+            <summary>Cargar o reemplazar un archivo</summary>
+            <form id="evidence-form">
+              <p id="evidence-replacing" class="notice"></p>
+              <button id="evidence-new" type="button" class="secondary" hidden>Cargar como evidencia nueva</button>
+              <div class="form-grid">
+                <div>
+                  <label for="evidence-title">Título del archivo</label>
+                  <input id="evidence-title" name="title" maxlength="200" required>
+                </div>
+                <div>
+                  <label for="evidence-file">Archivo</label>
+                  <input id="evidence-file" type="file" accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx" aria-describedby="evidence-file-help" required>
+                  <p id="evidence-file-help" class="muted">PDF, PNG, JPEG, DOCX o XLSX. Solo archivos ficticios; máximo 8 MiB.</p>
+                </div>
+              </div>
+              <fieldset>
+                <legend>Secciones vinculadas (marque al menos una)</legend>
+                <div id="evidence-sections" class="check-list"></div>
+              </fieldset>
+              <details>
+                <summary>Metadatos opcionales</summary>
+                <div class="form-grid">
+                  <div><label for="evidence-code">Código</label><input id="evidence-code" name="code" maxlength="64"></div>
+                  <div><label for="evidence-origin">Origen</label><input id="evidence-origin" name="origin" maxlength="160"></div>
+                  <div><label for="evidence-responsible">Correo de persona responsable</label><input id="evidence-responsible" name="responsible" type="email"></div>
+                  <div><label for="evidence-date">Fecha</label><input id="evidence-date" name="date" type="date"></div>
+                  <div><label for="evidence-until">Vigente hasta</label><input id="evidence-until" name="validUntil" type="date"></div>
+                </div>
+                <label for="evidence-description">Descripción</label>
+                <textarea id="evidence-description" name="description" maxlength="1500" rows="3"></textarea>
+              </details>
+              <p id="evidence-pending-note" class="notice" hidden>Hay una carga pendiente en este informe. <a href="#evidence-recovery-heading">Ir a la recuperación del acuse</a>.</p>
+              <button type="submit">Guardar archivo y vínculos</button>
+            </form>
+          </details>
+        </section>
+      </section>
+
+      <section id="draft-space" class="panel draft-space" aria-labelledby="draft-heading" hidden>
+        <p class="eyebrow step-label">04 / Consolidación</p>
+        <h2 id="draft-heading" tabindex="-1">Borrador documental</h2>
+        <p id="draft-note" class="muted">Vista de trabajo. No equivale a un informe revisado ni aprobado.</p>
+        <button type="button" class="secondary" id="download">Descargar borrador (.txt)</button>
+        <pre id="draft-text"></pre>
+      </section>
+    </div>
+  </main>
+  <footer class="shell footer">Universidad Cooperativa de Colombia <span>·</span> SIAC Autoevaluación</footer>
+  <?!= include_('Client'); ?>
+</body>
+</html>

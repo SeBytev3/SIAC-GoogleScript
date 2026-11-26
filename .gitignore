@@ -1,0 +1,35 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.clasprc.json
+.clasprc.json*
+.clasp.json
+.clasp.*.json
+!.clasp.json.example
+.npmrc
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+credentials/
+backups/
+respaldos/
+temp/
+tmp/
+dist/
+coverage/
+*.log
+# Las notas operativas, respaldos e insumos históricos no son publicables.
+/docs/*
+!/docs/guia-usuario.md
+/examples/**/*.xlsx
+# Derivados de insumos institucionales: requieren autorización para redistribuir.
+/src/Catalog.gs
+/src/DocumentAssets.gs
+/src/Programs.gs
+/profiles/gmail43/src/Siac43CatalogData.gs
+/scripts/build-siac43-data.cjs
+/tests/siac43-catalog-matrix.test.cjs
+/tests/document-layout.test.cjs
