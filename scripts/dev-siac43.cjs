@@ -63,6 +63,7 @@ function createGasDemoRuntime(options = {}) {
     storage: new Map(),
     pendingAuthAccountByState: new Map(),
     serial: 0,
+    clockOffsetMs: 0,
     mailQuota: options.mailQuota ?? 100,
     sentEmails: [],
     fault: null,
@@ -172,6 +173,10 @@ function createGasDemoRuntime(options = {}) {
   };
 
   const ctx = vm.createContext({
+    Date: class extends Date {
+      static now() { return super.now() + state.clockOffsetMs; }
+      constructor(...args) { if (args.length === 0) super(Date.now() + state.clockOffsetMs); else super(...args); }
+    },
     CacheService: { getScriptCache: () => scriptCache },
     PropertiesService: { getScriptProperties: () => properties },
     LockService: {
@@ -647,6 +652,12 @@ window.__SIAC43_LOCAL_OIDC__ = true;
   Runner.prototype.authBegin = function(input) { invoke(this, 'authBegin', [input]); };
   Runner.prototype.authRedeem = function(input) { invoke(this, 'authRedeem', [input]); };
   Runner.prototype.authLogout = function(token) { invoke(this, 'authLogout', [token]); };
+  Runner.prototype.authLocalRequestCode = function(input) { invoke(this, 'authLocalRequestCode', [input]); };
+  Runner.prototype.authLocalVerifyCode = function(input) { invoke(this, 'authLocalVerifyCode', [input]); };
+  Runner.prototype.authLocalChangePassword = function(input) { invoke(this, 'authLocalChangePassword', [input]); };
+  Runner.prototype.authLocalLogin = function(input) { invoke(this, 'authLocalLogin', [input]); };
+  Runner.prototype.authLocalRecoverRequest = function(input) { invoke(this, 'authLocalRecoverRequest', [input]); };
+  Runner.prototype.authLocalRecoverConfirm = function(input) { invoke(this, 'authLocalRecoverConfirm', [input]); };
   Runner.prototype.rpc = function(action, payload, token) { invoke(this, 'rpc', [action, payload, token]); };
   window.google = window.google || {};
   window.google.script = window.google.script || {};
@@ -754,7 +765,13 @@ function startServer(options = {}) {
         try {
           const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
           const { method, args } = body;
-          if (!['authBegin', 'authRedeem', 'authLogout', 'rpc'].includes(method)) {
+          const allowedMethods = [
+            'authBegin', 'authRedeem', 'authLogout',
+            'authLocalRequestCode', 'authLocalVerifyCode', 'authLocalChangePassword',
+            'authLocalLogin', 'authLocalRecoverRequest', 'authLocalRecoverConfirm',
+            'rpc',
+          ];
+          if (!allowedMethods.includes(method)) {
             res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({ ok: false, error: { code: 'INVALID_ACTION', message: 'Método inválido.' } }));
             return;
@@ -829,6 +846,7 @@ function startServer(options = {}) {
         getRpcLog() { return plain(runtime.state.rpcLog); },
         resetRpcLog() { runtime.state.rpcLog.length = 0; },
         revokeUserForTest: email => runtime.revokeUserForTest(email),
+        advanceClock: ms => { runtime.state.clockOffsetMs += ms; },
         close: () => new Promise(done => server.close(() => done())),
       });
     });

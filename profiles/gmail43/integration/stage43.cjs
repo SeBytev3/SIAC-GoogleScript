@@ -322,6 +322,24 @@ function authLocalRecoverConfirm(input) {
         }
         return p;
       };`],
+      ['logout-with-store', `  function logout(token) {
+    return siacGmailGuard_(() => {
+      requireConfig();
+      if (siacGmailValue32_(token)) {
+        const key = keyFor('session', token);
+        deps.transaction(store => { store.remove(key); });
+      }
+    });
+  }`, `  function logout(token, store) {
+    return siacGmailGuard_(() => {
+      requireConfig();
+      if (siacGmailValue32_(token)) {
+        const key = keyFor('session', token);
+        if (store !== undefined) store.remove(key);
+        else deps.transaction(locked => { locked.remove(key); });
+      }
+    });
+  }`],
       ['rotate-session', `  return { begin, callback, redeem, session, logout };`, `  function issueLocal(updatedPrincipal, credVersion, mustChangePassword, store) {
     return siacGmailGuard_(() => {
       requireConfig();
@@ -1009,7 +1027,8 @@ const SIAC_44_LOCAL_AUTH_TAB_ = 'SIAC_LOCAL_AUTH';`],
   const localAuth = (() => {
     const title = SIAC_44_LOCAL_AUTH_TAB_;
     const maxUsers = SIAC_GMAIL_REGISTRY_USERS_;
-    const rowCount = maxUsers + 1;
+    const rowCount = maxUsers + 2;
+    const validKey = k => k === '__otp_global__' || siacGmailValue32_(k);
     const sheetFields = 'properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount))';
     const withLock = work => (inRuntimeLock ? work() : siacWorkspaceWithLock_(work));
     const empty = principalId => ({
@@ -1085,7 +1104,7 @@ const SIAC_44_LOCAL_AUTH_TAB_ = 'SIAC_LOCAL_AUTH';`],
       return obj;
     };
     const readInLock = principalId => {
-      if (!siacGmailValue32_(principalId)) siacGmailDeny_();
+      if (!validKey(principalId)) siacGmailDeny_();
       const snap = readSheet();
       if (!snap.exists) return empty(principalId);
       let found = null;
@@ -1099,6 +1118,71 @@ const SIAC_44_LOCAL_AUTH_TAB_ = 'SIAC_LOCAL_AUTH';`],
       }
       return found ?? empty(principalId);
     };
+    const writeInLock = (principalId, nextAuth) => {
+      if (!validKey(principalId)) siacGmailDeny_();
+      const normalized = normalize(principalId, nextAuth);
+      const tag = mac('local-auth-v1', JSON.stringify([principalId, normalized]));
+      const sealedJson = JSON.stringify({ auth: normalized, tag });
+      const snap = readSheet();
+      if (!snap.exists) {
+        const tabs = sheets();
+        const sheetId = selectSheetId(tabs, 2080000000, -1);
+        Sheets.Spreadsheets.batchUpdate({
+          requests: [{ addSheet: { properties: { sheetId, title, gridProperties: { rowCount, columnCount: 2 } } } }],
+        }, spreadsheetId);
+        const writeValues = [['principalId', 'sealedAuth'], [principalId, sealedJson]];
+        if (Sheets.Spreadsheets.Values && typeof Sheets.Spreadsheets.Values.update === 'function') {
+          Sheets.Spreadsheets.Values.update({ values: writeValues }, spreadsheetId, \`\${title}!A1:B2\`, { valueInputOption: 'RAW' });
+        } else {
+          Sheets.Spreadsheets.batchUpdate({
+            requests: [{
+              updateCells: {
+                start: { sheetId, rowIndex: 0, columnIndex: 0 },
+                rows: writeValues.map(r => ({ values: r.map(v => ({ userEnteredValue: { stringValue: v } })) })),
+                fields: 'userEnteredValue',
+              },
+            }],
+          }, spreadsheetId);
+        }
+        return normalized;
+      }
+      let targetRowIdx = -1;
+      let firstEmpty = -1;
+      for (let i = 1; i < snap.rows.length; i++) {
+        const row = snap.rows[i];
+        if (!row[0] && !row[1]) {
+          if (firstEmpty < 0) firstEmpty = i;
+          continue;
+        }
+        if (row[0] === principalId) {
+          if (targetRowIdx >= 0) siacGmailDeny_();
+          decodeRow(principalId, row);
+          targetRowIdx = i;
+        }
+      }
+      if (targetRowIdx < 0) {
+        targetRowIdx = firstEmpty >= 0 ? firstEmpty : Math.max(1, snap.rows.length);
+        if (targetRowIdx >= rowCount) siacGmailDeny_();
+      }
+      if (Sheets.Spreadsheets.Values && typeof Sheets.Spreadsheets.Values.update === 'function') {
+        Sheets.Spreadsheets.Values.update({ values: [[principalId, sealedJson]] }, spreadsheetId,
+          \`\${title}!A\${targetRowIdx + 1}:B\${targetRowIdx + 1}\`, { valueInputOption: 'RAW' });
+      } else {
+        Sheets.Spreadsheets.batchUpdate({
+          requests: [{
+            updateCells: {
+              start: { sheetId: snap.sheet.sheetId, rowIndex: targetRowIdx, columnIndex: 0 },
+              rows: [{ values: [
+                { userEnteredValue: { stringValue: principalId } },
+                { userEnteredValue: { stringValue: sealedJson } },
+              ] }],
+              fields: 'userEnteredValue',
+            },
+          }],
+        }, spreadsheetId);
+      }
+      return normalized;
+    };
     return Object.freeze({
       macSecret: (purpose, text) => mac(\`local-\${purpose}\`, text),
       randomHex: purpose => siacGmailHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, random(purpose), Utilities.Charset.UTF_8)).slice(0, 32),
@@ -1111,6 +1195,27 @@ const SIAC_44_LOCAL_AUTH_TAB_ = 'SIAC_LOCAL_AUTH';`],
         }
         siacGmailDeny_();
       },
+      consumeGlobalOtpBudget(atMs) {
+        const at = Number.isSafeInteger(atMs) ? atMs : now();
+        return withLock(() => {
+          const g = readInLock('__otp_global__');
+          let hStart = g.otpWindowStart || at;
+          let hCount = g.otpSentCount || 0;
+          if (at - hStart >= 3600000) { hStart = at; hCount = 0; }
+          let dStart = g.otpLastSentAt || at;
+          let dCount = g.otpAttempts || 0;
+          if (at - dStart >= 86400000) { dStart = at; dCount = 0; }
+          if (hCount >= 25 || dCount >= 60) return false;
+          writeInLock('__otp_global__', {
+            ...g,
+            otpWindowStart: hStart,
+            otpSentCount: hCount + 1,
+            otpLastSentAt: dStart,
+            otpAttempts: dCount + 1,
+          });
+          return true;
+        });
+      },
       credVersionFor(principalId) {
         return withLock(() => readInLock(principalId).credVersion);
       },
@@ -1118,71 +1223,7 @@ const SIAC_44_LOCAL_AUTH_TAB_ = 'SIAC_LOCAL_AUTH';`],
         return withLock(() => readInLock(principalId));
       },
       writeFor(principalId, nextAuth) {
-        if (!siacGmailValue32_(principalId)) siacGmailDeny_();
-        const normalized = normalize(principalId, nextAuth);
-        const tag = mac('local-auth-v1', JSON.stringify([principalId, normalized]));
-        const sealedJson = JSON.stringify({ auth: normalized, tag });
-        return withLock(() => {
-          const snap = readSheet();
-          if (!snap.exists) {
-            const tabs = sheets();
-            const sheetId = selectSheetId(tabs, 2080000000, -1);
-            Sheets.Spreadsheets.batchUpdate({
-              requests: [{ addSheet: { properties: { sheetId, title, gridProperties: { rowCount, columnCount: 2 } } } }],
-            }, spreadsheetId);
-            const writeValues = [['principalId', 'sealedAuth'], [principalId, sealedJson]];
-            if (Sheets.Spreadsheets.Values && typeof Sheets.Spreadsheets.Values.update === 'function') {
-              Sheets.Spreadsheets.Values.update({ values: writeValues }, spreadsheetId, \`\${title}!A1:B2\`, { valueInputOption: 'RAW' });
-            } else {
-              Sheets.Spreadsheets.batchUpdate({
-                requests: [{
-                  updateCells: {
-                    start: { sheetId, rowIndex: 0, columnIndex: 0 },
-                    rows: writeValues.map(r => ({ values: r.map(v => ({ userEnteredValue: { stringValue: v } })) })),
-                    fields: 'userEnteredValue',
-                  },
-                }],
-              }, spreadsheetId);
-            }
-            return normalized;
-          }
-          let targetRowIdx = -1;
-          let firstEmpty = -1;
-          for (let i = 1; i < snap.rows.length; i++) {
-            const row = snap.rows[i];
-            if (!row[0] && !row[1]) {
-              if (firstEmpty < 0) firstEmpty = i;
-              continue;
-            }
-            if (row[0] === principalId) {
-              if (targetRowIdx >= 0) siacGmailDeny_();
-              decodeRow(principalId, row);
-              targetRowIdx = i;
-            }
-          }
-          if (targetRowIdx < 0) {
-            targetRowIdx = firstEmpty >= 0 ? firstEmpty : Math.max(1, snap.rows.length);
-            if (targetRowIdx > maxUsers) siacGmailDeny_();
-          }
-          if (Sheets.Spreadsheets.Values && typeof Sheets.Spreadsheets.Values.update === 'function') {
-            Sheets.Spreadsheets.Values.update({ values: [[principalId, sealedJson]] }, spreadsheetId,
-              \`\${title}!A\${targetRowIdx + 1}:B\${targetRowIdx + 1}\`, { valueInputOption: 'RAW' });
-          } else {
-            Sheets.Spreadsheets.batchUpdate({
-              requests: [{
-                updateCells: {
-                  start: { sheetId: snap.sheet.sheetId, rowIndex: targetRowIdx, columnIndex: 0 },
-                  rows: [{ values: [
-                    { userEnteredValue: { stringValue: principalId } },
-                    { userEnteredValue: { stringValue: sealedJson } },
-                  ] }],
-                  fields: 'userEnteredValue',
-                },
-              }],
-            }, spreadsheetId);
-          }
-          return normalized;
-        });
+        return withLock(() => writeInLock(principalId, nextAuth));
       },
     });
   })();

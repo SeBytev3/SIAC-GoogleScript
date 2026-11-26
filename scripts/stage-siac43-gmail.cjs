@@ -47,10 +47,15 @@ function buildPackage(options = {}) {
   const patched = transform43(withInstitutionalCatalog);
   const result = [
     ...patched.map(file => {
-      if (file.name !== 'appsscript.json' || options.withMail !== true) return file;
+      if (file.name !== 'appsscript.json' || (options.withMail !== true && options.withAnonymous !== true)) return file;
       const manifest = JSON.parse(file.bytes.toString('utf8'));
-      const scope = 'https://www.googleapis.com/auth/script.send_mail';
-      manifest.oauthScopes = [...new Set([...manifest.oauthScopes, scope])];
+      if (options.withMail === true) {
+        const scope = 'https://www.googleapis.com/auth/script.send_mail';
+        manifest.oauthScopes = [...new Set([...manifest.oauthScopes, scope])];
+      }
+      if (options.withAnonymous === true && manifest.webapp) {
+        manifest.webapp.access = 'ANYONE_ANONYMOUS';
+      }
       return { name: file.name, bytes: Buffer.from(JSON.stringify(manifest, null, 2) + '\n') };
     }),
     ...siac43Modules.map(moduleFile),
@@ -95,10 +100,11 @@ if (require.main === module) {
   try {
     const [out, ...flags] = process.argv.slice(2);
     const options = {};
-    const usage = 'Uso: node scripts/stage-siac43-gmail.cjs <directorio-nuevo-fuera-del-proyecto> [--factor9-title <título-aprobado>] [--with-mail]';
+    const usage = 'Uso: node scripts/stage-siac43-gmail.cjs <directorio-nuevo-fuera-del-proyecto> [--factor9-title <título-aprobado>] [--with-mail] [--with-anonymous]';
     if (!out) throw new Error(usage);
     for (let i = 0; i < flags.length; i++) {
       if (flags[i] === '--with-mail' && !options.withMail) options.withMail = true;
+      else if (flags[i] === '--with-anonymous' && !options.withAnonymous) options.withAnonymous = true;
       else if (flags[i] === '--factor9-title' && options.factor9Title === undefined &&
           typeof flags[i + 1] === 'string' && !flags[i + 1].startsWith('--')) options.factor9Title = flags[++i];
       else throw new Error(usage);

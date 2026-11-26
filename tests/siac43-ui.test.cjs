@@ -3326,3 +3326,146 @@ test('Chromium E2E SIAC 4.3 Task 2: Navegación superior, includeBundle (1 RPC),
     await srv.close();
   }
 });
+
+test('Chromium E2E SIAC 4.4: ingreso sin Google (código temporal, cambio obligatorio, recuperación) y perfiles acumulativos múltiples en Administración', chromiumGate, async () => {
+  const { startServer } = require(DEV43_SCRIPT);
+  const srv = await startServer({ port: 0, mailEnabled: true, mailQuota: 100 });
+  let browser = null;
+  let page = null;
+
+  async function loginViaGoogle(email) {
+    browser.clearPopupQueue();
+    await waitFor(() => page.eval(`Boolean(document.getElementById('google-signin-btn')) && !document.getElementById('entry').hidden`),
+      `botón Continuar con Google visible para ${email}`);
+    await page.eval(`document.getElementById('google-signin-btn').click(); return true;`);
+    await browser.waitPopupAndSelect(email);
+    await waitFor(() => page.eval(`!document.getElementById('workspace').hidden && Boolean(document.body.dataset.siacReady === '1')`),
+      `espacio de trabajo listo para ${email}`);
+  }
+
+  async function logout() {
+    await page.eval(`document.getElementById('logout-btn').click(); return true;`);
+    await waitFor(() => page.eval(`!document.getElementById('entry').hidden && document.getElementById('workspace').hidden`),
+      'regreso a pantalla de ingreso');
+  }
+
+  try {
+    browser = await launchChromium();
+    page = browser.page;
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1366, height: 850, deviceScaleFactor: 1, mobile: false,
+    });
+    await page.send('Page.navigate', { url: srv.url });
+    await waitFor(() => page.eval(`Boolean(document.getElementById('local-login-form'))`), 'formularios 4.4 en pantalla de ingreso');
+
+    // 1. Superadmin invita docente no-Gmail con perfil acumulativo Autor desde Administración
+    await loginViaGoogle('siac44fundadordemo@gmail.com');
+    await page.eval(`document.querySelector('[data-tab="admin"]').click(); return true;`);
+    await waitFor(() => page.eval(`!document.getElementById('tab-admin').hidden`), 'Administración abierta');
+    await page.eval(`
+      const form = document.getElementById('admin-invite-form');
+      form.elements.email.value = 'docente.externo@ucc.edu.co';
+      form.elements.fullName.value = 'Docente Externo UCC';
+      form.elements.areaId.value = 'PLA';
+      const autChk = document.querySelector('#invite-profiles-host .profile-chk-autor');
+      autChk.checked = true;
+      autChk.dispatchEvent(new Event('change', { bubbles: true }));
+      const row = form.querySelector('#invite-grants-host .grant-row');
+      if (row) row.remove();
+      form.requestSubmit();
+      return true;
+    `);
+    await waitFor(() => page.eval(`document.getElementById('admin-users-list').innerText.includes('docente.externo@ucc.edu.co')`),
+      'usuario no-Gmail invitado con perfil Autor');
+    const inviteCardText = await page.eval(`document.querySelector('[data-user-email="docente.externo@ucc.edu.co"]').innerText`);
+    assert.match(inviteCardText, /Autor/);
+
+    // 2. Usuario no-Gmail solicita código temporal de 6 dígitos, lo verifica y completa cambio obligatorio de contraseña
+    await logout();
+    await page.eval(`
+      document.getElementById('local-code-details').open = true;
+      document.getElementById('local-code-email').value = 'docente.externo@ucc.edu.co';
+      document.getElementById('local-request-code-form').requestSubmit();
+      return true;
+    `);
+    await waitFor(() => srv.state.sentEmails.some(m => m.to === 'docente.externo@ucc.edu.co' && /\b\d{6}\b/.test(m.body)),
+      'correo con código temporal de 6 dígitos emitido');
+    const code1 = /\b(\d{6})\b/.exec(srv.state.sentEmails.filter(m => m.to === 'docente.externo@ucc.edu.co').pop().body)[1];
+
+    await page.eval(`
+      document.getElementById('local-verify-email').value = 'docente.externo@ucc.edu.co';
+      document.getElementById('local-verify-code').value = ${JSON.stringify(code1)};
+      document.getElementById('local-verify-code-form').requestSubmit();
+      return true;
+    `);
+    await waitFor(() => page.eval(`!document.getElementById('local-force-password-panel').hidden && document.getElementById('entry-auth-methods').hidden`),
+      'panel de cambio obligatorio de contraseña visible tras verificar código');
+
+    await page.eval(`
+      document.getElementById('local-new-password').value = 'ClaveInicialUCC_2026!';
+      document.getElementById('local-confirm-password').value = 'ClaveInicialUCC_2026!';
+      document.getElementById('local-change-password-form').requestSubmit();
+      return true;
+    `);
+    await waitFor(() => page.eval(`!document.getElementById('workspace').hidden && Boolean(document.body.dataset.siacReady === '1')`),
+      'espacio de trabajo cargado tras cambio obligatorio de contraseña');
+    const autorMeta = await page.eval(`document.getElementById('session-meta').innerText`);
+    assert.match(autorMeta, /docente\.externo@ucc\.edu\.co/);
+    assert.match(autorMeta, /Autor/);
+
+    // 3. Recuperación de contraseña desde UI e ingreso con contraseña nueva
+    await logout();
+    srv.advanceClock(65 * 1000);
+    await page.eval(`
+      document.getElementById('local-recover-details').open = true;
+      document.getElementById('local-recover-email').value = 'docente.externo@ucc.edu.co';
+      document.getElementById('local-recover-request-form').requestSubmit();
+      return true;
+    `);
+    await waitFor(() => srv.state.sentEmails.filter(m => m.to === 'docente.externo@ucc.edu.co' && /Recuperación/.test(m.subject)).length >= 1,
+      'correo con código de recuperación emitido');
+    const recCode = /\b(\d{6})\b/.exec(srv.state.sentEmails.filter(m => m.to === 'docente.externo@ucc.edu.co').pop().body)[1];
+
+    await page.eval(`
+      document.getElementById('local-recover-confirm-email').value = 'docente.externo@ucc.edu.co';
+      document.getElementById('local-recover-code').value = ${JSON.stringify(recCode)};
+      document.getElementById('local-recover-password').value = 'ClaveRecuperadaUCC_2026!';
+      document.getElementById('local-recover-password-confirm').value = 'ClaveRecuperadaUCC_2026!';
+      document.getElementById('local-recover-confirm-form').requestSubmit();
+      return true;
+    `);
+    await waitFor(() => page.eval(`document.getElementById('status').innerText.includes('Contraseña restablecida')`),
+      'confirmación visible de contraseña restablecida');
+
+    await page.eval(`
+      document.getElementById('local-login-email').value = 'docente.externo@ucc.edu.co';
+      document.getElementById('local-login-password').value = 'ClaveRecuperadaUCC_2026!';
+      document.getElementById('local-login-form').requestSubmit();
+      return true;
+    `);
+    await waitFor(() => page.eval(`!document.getElementById('workspace').hidden && Boolean(document.body.dataset.siacReady === '1')`),
+      'ingreso por contraseña recuperada');
+
+    // 4. Superadmin modifica múltiples perfiles en Administración (agregar Gestor solo Asignación, luego retirar Autor)
+    await logout();
+    await loginViaGoogle('siac44fundadordemo@gmail.com');
+    await page.eval(`document.querySelector('[data-tab="admin"]').click(); return true;`);
+    await waitFor(() => page.eval(`!document.getElementById('tab-admin').hidden`), 'Administración para editar perfiles');
+    await page.eval(`document.querySelector('[data-user-email="docente.externo@ucc.edu.co"] .btn-edit-user').click(); return true;`);
+    await waitFor(() => page.eval(`!document.getElementById('admin-edit-panel').hidden`), 'panel editar usuario abierto');
+    await page.eval(`
+      const gestorChk = document.querySelector('#edit-profiles-host .profile-chk-gestor');
+      gestorChk.checked = true;
+      gestorChk.dispatchEvent(new Event('change', { bubbles: true }));
+      const revChk = document.querySelector('#edit-profiles-host .profile-chk-gestor-review');
+      revChk.checked = false;
+      document.getElementById('admin-edit-form').requestSubmit();
+      return true;
+    `);
+    await waitFor(() => page.eval(`document.querySelector('[data-user-email="docente.externo@ucc.edu.co"]').innerText.includes('Gestor de Planeación (Asignación)')`),
+      'perfiles múltiples Autor + Gestor (Asignación) guardados');
+  } finally {
+    if (browser) await browser.close();
+    await srv.close();
+  }
+});

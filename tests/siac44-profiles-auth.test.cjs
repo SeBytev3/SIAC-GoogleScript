@@ -625,3 +625,67 @@ test('4.4 Autenticación local: código 6 dígitos único/caduca/máx intentos e
   const newLogin = h.callOk('authLocalLogin', { email: 'persona.externa@outlook.com', password: 'NuevaClaveRecuperada_2026' });
   assert.equal(h.rpc('siac43MyWorkspace', {}, newLogin.session).ok, true);
 });
+
+test('4.4 Seguridad ANYONE_ANONYMOUS: presupuesto global OTP durable, cuota reservada, tamper HMAC fail-closed y paquete GAS', () => {
+  const { buildPackage } = require(STAGE43_SCRIPT);
+  const { assertGasCompatibility } = require(path.join(ROOT, 'profiles', 'gmail42', 'integration', 'gas-syntax-guard.cjs'));
+
+  const defPkg = buildPackage();
+  assertGasCompatibility(defPkg);
+  const defManifest = JSON.parse(defPkg.find(f => f.name === 'appsscript.json').bytes.toString('utf8'));
+  assert.equal(defManifest.webapp.access, 'ANYONE');
+  assert.equal(defManifest.oauthScopes.includes('https://www.googleapis.com/auth/script.send_mail'), false);
+
+  const anonPkg = buildPackage({ withMail: true, withAnonymous: true });
+  assertGasCompatibility(anonPkg);
+  const anonManifest = JSON.parse(anonPkg.find(f => f.name === 'appsscript.json').bytes.toString('utf8'));
+  assert.equal(anonManifest.webapp.access, 'ANYONE_ANONYMOUS');
+  assert.equal(anonManifest.webapp.executeAs, 'USER_DEPLOYING');
+  assert.equal(anonManifest.oauthScopes.includes('https://www.googleapis.com/auth/script.send_mail'), true);
+
+  const indexHtml = anonPkg.find(f => f.name === 'GmailIndex.html').bytes.toString('utf8');
+  const clientHtml = anonPkg.find(f => f.name === 'GmailClient.html').bytes.toString('utf8');
+  for (const id of ['local-login-form', 'local-request-code-form', 'local-verify-code-form',
+    'local-change-password-form', 'local-recover-request-form', 'local-recover-confirm-form',
+    'invite-profiles-host', 'edit-profiles-host']) {
+    assert.ok(indexHtml.includes(id), `Falta ${id} en GmailIndex.html`);
+  }
+  assert.doesNotMatch(indexHtml + clientHtml, /@actors\.siac\.invalid|GOCSPX-|AIza[A-Za-z0-9_-]{20,}/);
+
+  // Presupuesto global OTP (máximo 25/hora) y reserva >10 de cuota diaria
+  const h = createSiac44Harness({ mailEnabled: true, mailQuota: 100 });
+  const founder = h.bootstrapFounder();
+  h.rpcOk('syncPrograms', {}, founder.token);
+  for (let i = 1; i <= 26; i++) {
+    h.rpcOk('siac43UserInvite', {
+      requestId: `cap-u-${i}`, email: `usuario${i}@ucc.edu.co`, fullName: `Usuario ${i}`, areaId: 'PLA',
+      grants: [{ role: 'autor' }],
+    }, founder.token);
+  }
+  const before = h.state.sentEmails.length;
+  for (let i = 1; i <= 26; i++) {
+    const res = h.callOk('authLocalRequestCode', { email: `usuario${i}@ucc.edu.co` });
+    assert.equal(res.accepted, true);
+  }
+  assert.equal(h.state.sentEmails.length - before, 25, 'no debe emitir más de 25 códigos OTP por hora globalmente');
+
+  // Reserva >10 cuota diaria: si quedan <=10 correos diarios, no gasta cuota operativa en códigos
+  const hLow = createSiac44Harness({ mailEnabled: true, mailQuota: 10 });
+  const fLow = hLow.bootstrapFounder();
+  hLow.rpcOk('siac43UserInvite', {
+    requestId: 'low-q-u1', email: 'baja.cuota@ucc.edu.co', fullName: 'Baja Cuota', areaId: 'PLA',
+    grants: [{ role: 'autor' }],
+  }, fLow.token);
+  const lowBefore = hLow.state.sentEmails.length;
+  hLow.callOk('authLocalRequestCode', { email: 'baja.cuota@ucc.edu.co' });
+  assert.equal(hLow.state.sentEmails.length, lowBefore, 'cuota <=10 reservada para avisos operativos');
+
+  // Tamper HMAC en SIAC_LOCAL_AUTH falla cerrado
+  const authSheet = h.state.sheets.find(s => s.properties.title === 'SIAC_LOCAL_AUTH');
+  assert.ok(authSheet);
+  const row = authSheet.data[0].rowData[1];
+  const sealed = JSON.parse(row.values[1].userEnteredValue.stringValue);
+  sealed.tag = 'A'.repeat(43);
+  row.values[1].userEnteredValue.stringValue = JSON.stringify(sealed);
+  assert.equal(plain(h.ctx.authLocalLogin({ email: 'usuario1@ucc.edu.co', password: 'CualquierClave123!' })).ok, false);
+});

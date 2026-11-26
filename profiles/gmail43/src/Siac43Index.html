@@ -256,19 +256,105 @@
     <section id="entry" class="panel entry-card" aria-labelledby="entry-title">
       <p class="eyebrow step-label">Acceso institucional</p>
       <h2 id="entry-title" tabindex="-1">Ingreso a SIAC Autoevaluación</h2>
-      <p class="muted">Ingrese con su cuenta de Google autorizada por Planeación para consultar sus pendientes, informes y matriz institucional.</p>
-      <div class="entry-actions">
-        <button id="google-signin-btn" type="button" class="google-cta">Continuar con Google</button>
-      </div>
-      <details id="entry-fallback" hidden>
-        <summary>¿La ventana de verificación no cerró automáticamente?</summary>
-        <p class="muted">Si su navegador bloqueó el retorno automático, pegue aquí el código de confirmación de la ventana auxiliar.</p>
-        <form id="handoff-fallback-form" autocomplete="off">
-          <label for="handoff-fallback-input">Código de confirmación</label>
-          <input id="handoff-fallback-input" name="handoff" type="password" minlength="43" maxlength="43" autocomplete="off" spellcheck="false" required>
-          <button type="submit" class="secondary">Completar ingreso</button>
+      <div id="entry-auth-methods">
+        <p class="muted">Ingrese con su cuenta de Google autorizada o con su correo y contraseña registrados por Planeación.</p>
+        <div class="entry-actions">
+          <button id="google-signin-btn" type="button" class="google-cta">Continuar con Google</button>
+        </div>
+        <details id="entry-fallback" hidden>
+          <summary>¿La ventana de verificación no cerró automáticamente?</summary>
+          <p class="muted">Si su navegador bloqueó el retorno automático, pegue aquí el código de confirmación de la ventana auxiliar.</p>
+          <form id="handoff-fallback-form" autocomplete="off">
+            <label for="handoff-fallback-input">Código de confirmación</label>
+            <input id="handoff-fallback-input" name="handoff" type="password" minlength="43" maxlength="43" autocomplete="off" spellcheck="false" required>
+            <button type="submit" class="secondary">Completar ingreso</button>
+          </form>
+        </details>
+        <form id="local-login-form" autocomplete="off" style="margin-top:.85rem; padding-top:.85rem; border-top:1px solid var(--line);">
+          <div class="form-grid">
+            <div>
+              <label for="local-login-email">Correo electrónico autorizado</label>
+              <input id="local-login-email" name="email" type="email" maxlength="254" required placeholder="usuario@ucc.edu.co">
+            </div>
+            <div>
+              <label for="local-login-password">Contraseña</label>
+              <input id="local-login-password" name="password" type="password" maxlength="128" required autocomplete="current-password">
+            </div>
+          </div>
+          <button id="local-login-btn" type="submit" class="secondary">Ingresar con contraseña</button>
         </form>
-      </details>
+        <details id="local-code-details">
+          <summary>Primer acceso o ingreso con código temporal</summary>
+          <p class="muted">Si aún no ha definido su contraseña, solicite un código temporal de 6 dígitos al correo autorizado.</p>
+          <form id="local-request-code-form" autocomplete="off" style="margin-top:.5rem;">
+            <label for="local-code-email">Correo electrónico autorizado</label>
+            <input id="local-code-email" name="email" type="email" maxlength="254" required placeholder="usuario@ucc.edu.co">
+            <button id="local-request-code-btn" type="submit" class="secondary">Solicitar código temporal</button>
+          </form>
+          <form id="local-verify-code-form" autocomplete="off" style="margin-top:.65rem;">
+            <div class="form-grid">
+              <div>
+                <label for="local-verify-email">Correo electrónico</label>
+                <input id="local-verify-email" name="email" type="email" maxlength="254" required>
+              </div>
+              <div>
+                <label for="local-verify-code">Código temporal (6 dígitos)</label>
+                <input id="local-verify-code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="one-time-code" required>
+              </div>
+            </div>
+            <button id="local-verify-code-btn" type="submit">Verificar código temporal</button>
+          </form>
+        </details>
+        <details id="local-recover-details">
+          <summary>¿Olvidó su contraseña? Recuperar acceso por correo</summary>
+          <p class="muted">Solicite un código de recuperación de 6 dígitos y defina una nueva contraseña (mínimo 12 caracteres).</p>
+          <form id="local-recover-request-form" autocomplete="off" style="margin-top:.5rem;">
+            <label for="local-recover-email">Correo electrónico autorizado</label>
+            <input id="local-recover-email" name="email" type="email" maxlength="254" required placeholder="usuario@ucc.edu.co">
+            <button id="local-recover-request-btn" type="submit" class="secondary">Enviar código de recuperación</button>
+          </form>
+          <form id="local-recover-confirm-form" autocomplete="off" style="margin-top:.65rem;">
+            <div class="form-grid">
+              <div>
+                <label for="local-recover-confirm-email">Correo electrónico</label>
+                <input id="local-recover-confirm-email" name="email" type="email" maxlength="254" required>
+              </div>
+              <div>
+                <label for="local-recover-code">Código de recuperación (6 dígitos)</label>
+                <input id="local-recover-code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="one-time-code" required>
+              </div>
+              <div>
+                <label for="local-recover-password">Nueva contraseña</label>
+                <input id="local-recover-password" name="newPassword" type="password" minlength="12" maxlength="128" autocomplete="new-password" required>
+              </div>
+              <div>
+                <label for="local-recover-password-confirm">Confirmar nueva contraseña</label>
+                <input id="local-recover-password-confirm" name="confirmPassword" type="password" minlength="12" maxlength="128" autocomplete="new-password" required>
+              </div>
+            </div>
+            <button id="local-recover-confirm-btn" type="submit">Restablecer contraseña</button>
+          </form>
+        </details>
+      </div>
+      <div id="local-force-password-panel" hidden style="margin-top:.75rem;">
+        <p class="notice warn">Primer acceso verificado. Defina su nueva contraseña (mínimo 12 caracteres) para habilitar su sesión.</p>
+        <form id="local-change-password-form" autocomplete="off">
+          <div class="form-grid">
+            <div>
+              <label for="local-new-password">Nueva contraseña</label>
+              <input id="local-new-password" name="newPassword" type="password" minlength="12" maxlength="128" autocomplete="new-password" required>
+            </div>
+            <div>
+              <label for="local-confirm-password">Confirmar nueva contraseña</label>
+              <input id="local-confirm-password" name="confirmPassword" type="password" minlength="12" maxlength="128" autocomplete="new-password" required>
+            </div>
+          </div>
+          <div class="toolbar">
+            <button id="local-save-password-btn" type="submit">Guardar contraseña e ingresar</button>
+            <button id="local-cancel-password-btn" type="button" class="secondary">Cancelar</button>
+          </div>
+        </form>
+      </div>
     </section>
 
     <section id="workspace" aria-labelledby="workspace-heading" hidden>
@@ -947,14 +1033,18 @@
           <section class="panel" aria-labelledby="admin-invite-heading">
             <p class="eyebrow step-label">Administración · Usuarios</p>
             <h2 id="admin-invite-heading">Invitar usuario autorizado</h2>
-            <p class="muted">Los usuarios invitados ingresan directamente con «Continuar con Google», sin códigos manuales.</p>
+            <p class="muted">Los usuarios invitados pueden ingresar con Google o solicitar un código temporal de 6 dígitos con su correo autorizado.</p>
             <form id="admin-invite-form" autocomplete="off">
-              <label for="invite-email">Correo Google / Gmail</label>
-              <input id="invite-email" name="email" type="email" maxlength="254" required placeholder="nombre.apellido@gmail.com">
+              <label for="invite-email">Correo electrónico autorizado</label>
+              <input id="invite-email" name="email" type="email" maxlength="254" required placeholder="usuario@ucc.edu.co">
               <label for="invite-name">Nombre completo</label>
               <input id="invite-name" name="fullName" maxlength="150" required placeholder="Ej. Andrés Ramírez">
               <label for="invite-area">Área institucional</label>
               <select id="invite-area" name="areaId" required></select>
+              <fieldset style="margin-top:.85rem; border:1px solid var(--line); padding:.65rem;">
+                <legend>Perfiles acumulativos (Consultor, Autor, Gestor de Planeación)</legend>
+                <div id="invite-profiles-host"></div>
+              </fieldset>
               <fieldset style="margin-top:.85rem; border:1px solid var(--line); padding:.65rem;">
                 <legend>Ámbito y rol asignado</legend>
                 <div id="invite-grants-host"></div>
@@ -984,6 +1074,10 @@
                 <input id="edit-fullname" name="fullName" maxlength="150" required>
                 <label for="edit-area">Área institucional</label>
                 <select id="edit-area" name="areaId" required></select>
+                <fieldset style="margin-top:.75rem; border:1px solid var(--line); padding:.65rem; background:var(--paper);">
+                  <legend>Perfiles acumulativos</legend>
+                  <div id="edit-profiles-host"></div>
+                </fieldset>
                 <fieldset style="margin-top:.75rem; border:1px solid var(--line); padding:.65rem; background:var(--paper);">
                   <legend>Permisos por nombre</legend>
                   <div id="edit-grants-host"></div>

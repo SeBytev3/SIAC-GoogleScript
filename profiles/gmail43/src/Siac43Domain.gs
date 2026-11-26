@@ -5266,7 +5266,7 @@ function siac44ValidPassword_(password, email) {
 }
 
 function siac44SendCodeMail_(runtime, toEmail, recipientName, purpose, code) {
-  if (!runtime?.mail?.enabled?.() || runtime.mail.remainingQuota() < 1) return false;
+  if (!runtime?.mail?.enabled?.() || runtime.mail.remainingQuota() <= 10) return false;
   const escape = v => String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const title = purpose === 'recovery' ? 'Recuperación de acceso en SIAC' : 'Código temporal de ingreso a SIAC';
   const name = typeof recipientName === 'string' ? recipientName.replace(/[\r\n]+/g, ' ').trim() : '';
@@ -5322,6 +5322,8 @@ function siac44LocalAuthRpc_(runtime, action, input) {
         sentCount = 0;
       }
       if (sentCount >= 5) return;
+      if (typeof runtime.localAuth.consumeGlobalOtpBudget === 'function' &&
+          !runtime.localAuth.consumeGlobalOtpBudget(at)) return;
       const code = runtime.localAuth.randomDigits6(action);
       const expiresAt = at + otpTtlMs;
       const purpose = isInviteFlow ? 'invite' : 'recovery';
@@ -5428,6 +5430,7 @@ function siac44LocalAuthRpc_(runtime, action, input) {
         failedLogins: 0,
         lockUntil: 0,
       });
+      runtime.auth.logout(input.token, store);
       const issued = runtime.auth.issueLocal(p, nextCredVersion, false, store);
       return { ...issued, previousRevoked: true };
     });

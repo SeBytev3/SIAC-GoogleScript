@@ -107,12 +107,16 @@
 
   const ROLE_LABELS = {
     owner_admin: 'Propietario / Administrador principal',
+    superadministrador: 'Superadministrador',
     admin: 'Administrador institucional',
+    gestor_planeacion: 'Gestor de Planeación',
     coordination: 'Coordinación',
     author: 'Responsable / Autor',
+    autor: 'Autor',
     reviewer: 'Revisor',
     approver: 'Aprobación',
     reader: 'Consulta',
+    consultor: 'Consultor',
   };
 
   const PRIORITY_LABELS = {
@@ -798,7 +802,16 @@
     authGen++;
     clearAttempt();
     authBusy = false;
+    pendingLocalAuth = null;
     $('google-signin-btn').disabled = false;
+    if ($('entry-auth-methods')) $('entry-auth-methods').hidden = false;
+    if ($('local-force-password-panel')) $('local-force-password-panel').hidden = true;
+    for (const fid of ['local-login-form', 'local-request-code-form', 'local-verify-code-form',
+      'local-change-password-form', 'local-recover-request-form', 'local-recover-confirm-form']) {
+      if ($(fid)) $(fid).reset();
+    }
+    if ($('local-code-details')) $('local-code-details').open = false;
+    if ($('local-recover-details')) $('local-recover-details').open = false;
     $('content').value = '';
     $('section-search').value = '';
     $('admin-users-search').value = '';
@@ -913,6 +926,34 @@
     }, ttl);
   }
 
+  let pendingLocalAuth = null;
+
+  async function startEstablishedSession(token, expiresAt) {
+    const remaining = expiresAt - Date.now();
+    if (!value32(token) || !Number.isSafeInteger(expiresAt) || remaining <= 0) {
+      throw { code: 'UNAUTHENTICATED' };
+    }
+    const ttl = Math.min(remaining, 1800000);
+    session = {
+      token,
+      expiresAt,
+      timer: setTimeout(() => {
+        if (session && Date.now() >= session.expiresAt) {
+          closeSession('La sesión venció. Vuelva a ingresar.', true);
+        }
+      }, ttl),
+    };
+    $('entry').hidden = true;
+    $('logout-btn').hidden = false;
+    await runAction({
+      key: 'load-workspace',
+      kind: 'read',
+      execute: loadInitialWorkspace,
+      successMessage: '',
+      silentToast: true,
+    });
+  }
+
   async function completeHandoff(attempt, handoff) {
     if (!attempt || attempt !== authAttempt || session) return;
     const attemptId = attempt.id;
@@ -926,31 +967,7 @@
     try {
       const res = await bridge('authRedeem', [{ attemptId, proof, handoff }], 45000);
       if (gen !== authGen) return;
-      const token = res && res.session;
-      const expiresAt = res && res.expiresAt;
-      const remaining = expiresAt - Date.now();
-      if (!value32(token) || !Number.isSafeInteger(expiresAt) || remaining <= 0) {
-        throw { code: 'UNAUTHENTICATED' };
-      }
-      const ttl = Math.min(remaining, 1800000);
-      session = {
-        token,
-        expiresAt,
-        timer: setTimeout(() => {
-          if (session && Date.now() >= session.expiresAt) {
-            closeSession('La sesión venció. Vuelva a ingresar.', true);
-          }
-        }, ttl),
-      };
-      $('entry').hidden = true;
-      $('logout-btn').hidden = false;
-      await runAction({
-        key: 'load-workspace',
-        kind: 'read',
-        execute: loadInitialWorkspace,
-        successMessage: '',
-        silentToast: true,
-      });
+      await startEstablishedSession(res && res.session, res && res.expiresAt);
     } catch (err) {
       if (gen === authGen) {
         setStatus('No fue posible ingresar. Verifique que su cuenta esté invitada por Planeación.', true);
@@ -1069,6 +1086,179 @@
     completeHandoff(authAttempt, val);
   });
 
+  if ($('local-login-form')) {
+    $('local-login-form').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      if (session || authBusy) return;
+      const form = $('local-login-form');
+      const email = form.elements.email.value.trim();
+      const password = form.elements.password.value;
+      const btn = $('local-login-btn');
+      authBusy = true;
+      if (btn) btn.disabled = true;
+      setStatus('Validando credenciales…', false);
+      setStatus('', true);
+      try {
+        const res = await bridge('authLocalLogin', [{ email, password }], 45000);
+        form.elements.password.value = '';
+        await startEstablishedSession(res && res.session, res && res.expiresAt);
+      } catch (err) {
+        form.elements.password.value = '';
+        setStatus(formatError(err), true);
+      } finally {
+        authBusy = false;
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
+  if ($('local-request-code-form')) {
+    $('local-request-code-form').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      if (session || authBusy) return;
+      const email = $('local-code-email').value.trim();
+      const btn = $('local-request-code-btn');
+      if (btn) btn.disabled = true;
+      setStatus('Enviando solicitud de código temporal…', false);
+      setStatus('', true);
+      try {
+        await bridge('authLocalRequestCode', [{ email }], 45000);
+        if ($('local-verify-email')) $('local-verify-email').value = email;
+        setStatus('Si el correo está autorizado, recibirá un código temporal de 6 dígitos.', false);
+      } catch (err) {
+        setStatus(formatError(err), true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
+  if ($('local-verify-code-form')) {
+    $('local-verify-code-form').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      if (session || authBusy) return;
+      const email = $('local-verify-email').value.trim();
+      const code = $('local-verify-code').value.trim();
+      const btn = $('local-verify-code-btn');
+      authBusy = true;
+      if (btn) btn.disabled = true;
+      setStatus('Verificando código temporal…', false);
+      setStatus('', true);
+      try {
+        const res = await bridge('authLocalVerifyCode', [{ email, code }], 45000);
+        $('local-verify-code').value = '';
+        if (res && res.mustChangePassword && value32(res.session)) {
+          pendingLocalAuth = { token: res.session, email };
+          if ($('entry-auth-methods')) $('entry-auth-methods').hidden = true;
+          if ($('local-force-password-panel')) $('local-force-password-panel').hidden = false;
+          if ($('local-new-password')) $('local-new-password').focus();
+          setStatus('Defina su nueva contraseña para completar el primer acceso.', false);
+        } else {
+          await startEstablishedSession(res && res.session, res && res.expiresAt);
+        }
+      } catch (err) {
+        $('local-verify-code').value = '';
+        setStatus(formatError(err), true);
+      } finally {
+        authBusy = false;
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
+  if ($('local-change-password-form')) {
+    $('local-change-password-form').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      if (!pendingLocalAuth || session) return;
+      const np = $('local-new-password').value;
+      const cp = $('local-confirm-password').value;
+      if (np !== cp) {
+        setStatus('Las contraseñas no coinciden.', true);
+        return;
+      }
+      const btn = $('local-save-password-btn');
+      if (btn) btn.disabled = true;
+      setStatus('Guardando contraseña…', false);
+      setStatus('', true);
+      try {
+        const res = await bridge('authLocalChangePassword', [{ token: pendingLocalAuth.token, newPassword: np }], 45000);
+        pendingLocalAuth = null;
+        $('local-change-password-form').reset();
+        if ($('local-force-password-panel')) $('local-force-password-panel').hidden = true;
+        if ($('entry-auth-methods')) $('entry-auth-methods').hidden = false;
+        await startEstablishedSession(res && res.session, res && res.expiresAt);
+      } catch (err) {
+        setStatus(formatError(err), true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
+  if ($('local-cancel-password-btn')) {
+    $('local-cancel-password-btn').addEventListener('click', () => {
+      const tok = pendingLocalAuth && pendingLocalAuth.token;
+      pendingLocalAuth = null;
+      if ($('local-change-password-form')) $('local-change-password-form').reset();
+      if ($('local-force-password-panel')) $('local-force-password-panel').hidden = true;
+      if ($('entry-auth-methods')) $('entry-auth-methods').hidden = false;
+      setStatus('Cambio de contraseña cancelado.', false);
+      if (tok) bridge('authLogout', [tok], 15000).catch(() => {});
+    });
+  }
+
+  if ($('local-recover-request-form')) {
+    $('local-recover-request-form').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      if (session || authBusy) return;
+      const email = $('local-recover-email').value.trim();
+      const btn = $('local-recover-request-btn');
+      if (btn) btn.disabled = true;
+      setStatus('Enviando solicitud de recuperación…', false);
+      setStatus('', true);
+      try {
+        await bridge('authLocalRecoverRequest', [{ email }], 45000);
+        if ($('local-recover-confirm-email')) $('local-recover-confirm-email').value = email;
+        setStatus('Si la cuenta admite recuperación por correo, recibirá un código de 6 dígitos.', false);
+      } catch (err) {
+        setStatus(formatError(err), true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
+  if ($('local-recover-confirm-form')) {
+    $('local-recover-confirm-form').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      if (session || authBusy) return;
+      const form = $('local-recover-confirm-form');
+      const email = form.elements.email.value.trim();
+      const code = form.elements.code.value.trim();
+      const np = form.elements.newPassword.value;
+      const cp = form.elements.confirmPassword.value;
+      if (np !== cp) {
+        setStatus('Las contraseñas no coinciden.', true);
+        return;
+      }
+      const btn = $('local-recover-confirm-btn');
+      if (btn) btn.disabled = true;
+      setStatus('Restableciendo contraseña…', false);
+      setStatus('', true);
+      try {
+        await bridge('authLocalRecoverConfirm', [{ email, code, newPassword: np }], 45000);
+        form.reset();
+        if ($('local-recover-details')) $('local-recover-details').open = false;
+        if ($('local-login-email')) $('local-login-email').value = email;
+        setStatus('Contraseña restablecida. Ingrese con su nueva contraseña.', false);
+      } catch (err) {
+        setStatus(formatError(err), true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
   $('logout-btn').addEventListener('click', async ev => {
     if (!session) return;
     if (isDirty()) {
@@ -1121,7 +1311,15 @@
 
   function formatGrantReadable(grant) {
     const role = ROLE_LABELS[grant.role] || grant.role;
-    if (grant.role === 'admin' || grant.role === 'owner_admin') return role;
+    if (grant.role === 'gestor_planeacion') {
+      if (!Array.isArray(grant.capabilities)) return role;
+      const tags = [];
+      if (grant.capabilities.includes('assign')) tags.push('Asignación');
+      if (grant.capabilities.includes('review')) tags.push('Revisión');
+      return tags.length ? (role + ' (' + tags.join(', ') + ')') : role;
+    }
+    if (grant.role === 'admin' || grant.role === 'owner_admin' || grant.role === 'superadministrador') return role;
+    if (grant.role === 'autor' && !grant.programId) return role + ' (Institucional)';
     const parts = [role];
     if (grant.programId) parts.push(programNameById(grant.programId));
     if (grant.reportId) parts.push(reportTitleById(grant.reportId));
@@ -1266,6 +1464,9 @@
     if (p.isOwnerAdmin) metaParts.push(ROLE_LABELS.owner_admin);
     else if (p.isAdmin) metaParts.push(ROLE_LABELS.admin);
     else if (p.roles && p.roles.length) metaParts.push(p.roles.map(r => ROLE_LABELS[r] || r).join(', '));
+    if (Array.isArray(p.cumulativeProfiles) && p.cumulativeProfiles.length) {
+      metaParts.push('Perfiles: ' + p.cumulativeProfiles.map(r => ROLE_LABELS[r] || r).join(', '));
+    }
     $('session-meta').textContent = metaParts.join(' · ');
     $('session-meta').hidden = false;
 
@@ -1641,6 +1842,9 @@
     if (p.areaId) summaryText.push('Área: ' + p.areaId);
     if (p.isOwnerAdmin) summaryText.push('Rol: ' + ROLE_LABELS.owner_admin);
     else if (p.roles && p.roles.length) summaryText.push('Roles: ' + p.roles.map(r => ROLE_LABELS[r] || r).join(', '));
+    if (Array.isArray(p.cumulativeProfiles) && p.cumulativeProfiles.length) {
+      summaryText.push('Perfiles: ' + p.cumulativeProfiles.map(r => ROLE_LABELS[r] || r).join(', '));
+    }
     $('my-profile-summary').textContent = summaryText.join(' · ');
     const actions = $('ws-quick-actions');
     actions.replaceChildren();
@@ -4518,6 +4722,8 @@
             if (!targetUser) continue;
             const currentGrants = targetUser.status === 'pending' ? (targetUser.intendedGrants || []) : (targetUser.grants || []);
             const hasScope = currentGrants.some(g =>
+              g.role === 'owner_admin' || g.role === 'superadministrador' ||
+              (g.role === 'autor' && (!g.programId || (g.programId === programId && (!g.reportId || g.reportId === reportId) && (!g.sectionId || g.sectionId === sectionId)))) ||
               (g.role === 'coordination' && g.programId === programId && (!g.reportId || g.reportId === reportId)) ||
               (g.role === 'author' && g.programId === programId && g.reportId === reportId && g.sectionId === sectionId)
             );
@@ -4571,20 +4777,38 @@
     const allowAdminChoice = canManageAdminRole();
     const roleSel = add(add(box, 'label', 'Rol'), 'select');
     roleSel.className = 'grant-role';
-    const roleKeys = grant.role === 'owner_admin'
-      ? ['owner_admin']
-      : ['author', 'coordination', 'reviewer', 'approver', 'reader', 'admin'];
+    const roleKeys = (grant.role === 'owner_admin' || grant.role === 'superadministrador')
+      ? [grant.role]
+      : ['consultor', 'autor', 'gestor_planeacion', 'author', 'coordination', 'reviewer', 'approver', 'reader', 'admin'];
     for (const rKey of roleKeys) {
       const opt = option(rKey, ROLE_LABELS[rKey]);
-      if (rKey === 'admin' && !allowAdminChoice && grant.role !== 'admin') {
+      if ((rKey === 'admin' || rKey === 'gestor_planeacion') && !allowAdminChoice && grant.role !== rKey) {
         opt.disabled = true;
       }
       roleSel.appendChild(opt);
     }
     roleSel.value = grant.role || 'author';
-    if (grant.role === 'owner_admin' || lockRoleOptions) {
+    if (grant.role === 'owner_admin' || grant.role === 'superadministrador' || lockRoleOptions) {
       roleSel.disabled = true;
     }
+
+    const capWrap = add(box, 'div');
+    capWrap.className = 'toolbar';
+    const capAssignLabel = add(capWrap, 'label');
+    capAssignLabel.className = 'inline-check';
+    const capAssignChk = add(capAssignLabel, 'input');
+    capAssignChk.type = 'checkbox';
+    capAssignChk.className = 'grant-cap-assign';
+    add(capAssignLabel, 'span', 'Asignar secciones y plazos');
+    const capReviewLabel = add(capWrap, 'label');
+    capReviewLabel.className = 'inline-check';
+    const capReviewChk = add(capReviewLabel, 'input');
+    capReviewChk.type = 'checkbox';
+    capReviewChk.className = 'grant-cap-review';
+    add(capReviewLabel, 'span', 'Revisar y aprobar envíos');
+    const initCaps = Array.isArray(grant.capabilities) ? grant.capabilities : ['assign', 'review'];
+    capAssignChk.checked = initCaps.includes('assign');
+    capReviewChk.checked = initCaps.includes('review');
 
     const scopeWrap = add(box, 'div');
     scopeWrap.className = 'form-grid';
@@ -4635,9 +4859,11 @@
 
     const syncVisibility = () => {
       const role = roleSel.value;
-      scopeWrap.hidden = role === 'admin' || role === 'owner_admin';
+      const isGlobal = role === 'admin' || role === 'owner_admin' || role === 'superadministrador' || role === 'gestor_planeacion';
+      scopeWrap.hidden = isGlobal;
+      capWrap.hidden = role !== 'gestor_planeacion';
       repSel.parentElement.hidden = role === 'coordination';
-      secSel.parentElement.hidden = role !== 'author' && role !== 'reader';
+      secSel.parentElement.hidden = role !== 'author' && role !== 'reader' && role !== 'consultor' && role !== 'autor';
     };
 
     lvlSel.addEventListener('change', () => { fillPrograms(''); fillReports(''); fillSections(''); });
@@ -4658,7 +4884,7 @@
     fillSections(grant.sectionId || '');
     syncVisibility();
 
-    if (grant.role !== 'owner_admin') {
+    if (grant.role !== 'owner_admin' && grant.role !== 'superadministrador') {
       const rmBtn = add(box, 'button', 'Quitar ámbito');
       rmBtn.type = 'button';
       rmBtn.className = 'secondary';
@@ -4670,19 +4896,111 @@
 
     box._readGrant = () => {
       const role = roleSel.value;
-      if (role === 'admin' || role === 'owner_admin') return { role };
+      if (role === 'admin' || role === 'owner_admin' || role === 'superadministrador') return { role };
+      if (role === 'gestor_planeacion') {
+        const caps = ['reports', 'model', 'users', 'programs'];
+        if (capAssignChk.checked) caps.push('assign');
+        if (capReviewChk.checked) caps.push('review');
+        if (capAssignChk.checked && capReviewChk.checked) return { role: 'gestor_planeacion' };
+        return { role: 'gestor_planeacion', capabilities: caps.sort() };
+      }
+      if (role === 'autor' && !progSel.value) return { role: 'autor' };
       const g = { role };
       if (progSel.value) g.programId = progSel.value;
       if (role !== 'coordination' && repSel.value) g.reportId = repSel.value;
-      if ((role === 'author' || role === 'reader') && secSel.value) g.sectionId = secSel.value;
+      if ((role === 'author' || role === 'reader' || role === 'consultor' || role === 'autor') && secSel.value) g.sectionId = secSel.value;
       return g;
     };
 
     return box;
   }
 
-  function readGrantsFromHost(host) {
+  function renderProfilesHost(host, currentGrants, locked) {
+    if (!host) return;
+    host.replaceChildren();
+    const list = Array.isArray(currentGrants) ? currentGrants : [];
+    const allowAdmin = canManageAdminRole();
+    const hasAutor = list.some(g => g.role === 'autor' && !g.programId);
+    const gestorGrant = list.find(g => g.role === 'gestor_planeacion');
+
+    const mkCheck = (cls, labelText, checked, disabled) => {
+      const lbl = add(host, 'label');
+      lbl.className = 'inline-check';
+      lbl.style.display = 'flex';
+      const inp = add(lbl, 'input');
+      inp.type = 'checkbox';
+      inp.className = cls;
+      inp.checked = Boolean(checked);
+      inp.disabled = Boolean(disabled);
+      add(lbl, 'span', labelText);
+      return inp;
+    };
+
+    mkCheck('profile-chk-autor', 'Autor (leer informes institucionales y editar secciones asignadas)', hasAutor, locked);
+    const gestorChk = mkCheck(
+      'profile-chk-gestor',
+      'Gestor de Planeación (informes, modelo, usuarios operativos, asignación y revisión)',
+      Boolean(gestorGrant),
+      locked || (!allowAdmin && !gestorGrant)
+    );
+    const subWrap = add(host, 'div');
+    subWrap.className = 'toolbar';
+    subWrap.style.marginLeft = '1.5rem';
+    const gCaps = gestorGrant && Array.isArray(gestorGrant.capabilities) ? gestorGrant.capabilities : ['assign', 'review'];
+    const assignChk = (() => {
+      const lbl = add(subWrap, 'label');
+      lbl.className = 'inline-check';
+      const inp = add(lbl, 'input');
+      inp.type = 'checkbox';
+      inp.className = 'profile-chk-gestor-assign';
+      inp.checked = gCaps.includes('assign');
+      inp.disabled = gestorChk.disabled;
+      add(lbl, 'span', 'Capacidad de asignación');
+      return inp;
+    })();
+    const reviewChk = (() => {
+      const lbl = add(subWrap, 'label');
+      lbl.className = 'inline-check';
+      const inp = add(lbl, 'input');
+      inp.type = 'checkbox';
+      inp.className = 'profile-chk-gestor-review';
+      inp.checked = gCaps.includes('review');
+      inp.disabled = gestorChk.disabled;
+      add(lbl, 'span', 'Capacidad de revisión');
+      return inp;
+    })();
+    subWrap.hidden = !gestorChk.checked;
+    gestorChk.addEventListener('change', () => { subWrap.hidden = !gestorChk.checked; });
+
+    host._readProfiles = () => {
+      const out = [];
+      if (host.querySelector('.profile-chk-autor')?.checked) out.push({ role: 'autor' });
+      if (gestorChk.checked) {
+        if (assignChk.checked && reviewChk.checked) out.push({ role: 'gestor_planeacion' });
+        else {
+          const caps = ['reports', 'model', 'users', 'programs'];
+          if (assignChk.checked) caps.push('assign');
+          if (reviewChk.checked) caps.push('review');
+          out.push({ role: 'gestor_planeacion', capabilities: caps.sort() });
+        }
+      }
+      return out;
+    };
+  }
+
+  function readGrantsFromHost(host, profilesHost) {
     const out = [];
+    const seen = new Set();
+    const pushUnique = g => {
+      const sig = JSON.stringify(g);
+      if (!seen.has(sig)) {
+        seen.add(sig);
+        out.push(g);
+      }
+    };
+    if (profilesHost && typeof profilesHost._readProfiles === 'function') {
+      for (const pg of profilesHost._readProfiles()) pushUnique(pg);
+    }
     for (const row of host.children) {
       if (typeof row._readGrant === 'function') {
         const g = row._readGrant();
@@ -4690,9 +5008,10 @@
           if (!g.programId || !g.reportId || !g.sectionId) {
             throw { code: 'INVALID_INPUT', message: 'Para el rol Responsable / Autor debe seleccionar programa, informe y sección.' };
           }
-          out.push(g);
-        } else if (g.role === 'owner_admin' || g.role === 'admin' || g.programId) {
-          out.push(g);
+          pushUnique(g);
+        } else if (g.role === 'owner_admin' || g.role === 'superadministrador' || g.role === 'admin' ||
+            g.role === 'gestor_planeacion' || g.role === 'autor' || g.programId) {
+          pushUnique(g);
         }
       }
     }
@@ -4709,6 +5028,7 @@
       if (prev) sel.value = prev;
     }
 
+    renderProfilesHost($('invite-profiles-host'), [], false);
     const inviteHost = $('invite-grants-host');
     inviteHost.replaceChildren(createGrantRow({ role: 'author' }));
 
@@ -4719,10 +5039,10 @@
   }
 
   $('invite-add-grant').addEventListener('click', () => {
-    $('invite-grants-host').appendChild(createGrantRow({ role: 'reader' }));
+    $('invite-grants-host').appendChild(createGrantRow({ role: 'consultor' }));
   });
   $('edit-add-grant').addEventListener('click', () => {
-    $('edit-grants-host').appendChild(createGrantRow({ role: 'reader' }));
+    $('edit-grants-host').appendChild(createGrantRow({ role: 'consultor' }));
   });
 
   $('admin-invite-form').addEventListener('submit', ev => {
@@ -4730,7 +5050,7 @@
     const form = $('admin-invite-form');
     let grants;
     try {
-      grants = readGrantsFromHost($('invite-grants-host'));
+      grants = readGrantsFromHost($('invite-grants-host'), $('invite-profiles-host'));
     } catch (err) {
       setStatus(formatError(err), true);
       return;
@@ -4750,8 +5070,9 @@
       }),
       onSuccess: async () => {
         form.reset();
+        renderProfilesHost($('invite-profiles-host'), [], false);
         $('invite-grants-host').replaceChildren(createGrantRow({ role: 'author' }));
-        await refreshAll('Usuario invitado correctamente. Ya puede ingresar con «Continuar con Google».');
+        await refreshAll('Usuario invitado correctamente. Puede ingresar con Google o código temporal.');
       },
       successMessage: 'Usuario invitado correctamente.',
     });
@@ -4791,9 +5112,12 @@
       const grants = u.status === 'pending' ? (u.intendedGrants || []) : (u.grants || []);
       const grantsText = grants.length ? grants.map(formatGrantReadable).join(' | ') : 'Sin permisos asignados';
       add(card, 'p', 'Permisos: ' + grantsText).className = 'meta-note';
+      if (Array.isArray(u.cumulativeProfiles) && u.cumulativeProfiles.length) {
+        add(card, 'p', 'Perfiles: ' + u.cumulativeProfiles.map(r => ROLE_LABELS[r] || r).join(', ')).className = 'meta-note muted';
+      }
 
       const targetIsOwner = Boolean(u.isOwnerAdmin || (adminUsersMeta.ownerAdminId && u.id === adminUsersMeta.ownerAdminId));
-      const targetIsAdmin = Boolean(u.isAdmin || grants.some(g => g.role === 'admin' || g.role === 'owner_admin'));
+      const targetIsAdmin = Boolean(u.isAdmin || grants.some(g => ['admin', 'owner_admin', 'superadministrador', 'gestor_planeacion'].includes(g.role)));
 
       const bar = add(card, 'div');
       bar.className = 'toolbar';
@@ -4868,10 +5192,12 @@
     grantsHost.replaceChildren();
     const currentGrants = u.status === 'pending' ? (u.intendedGrants || []) : (u.grants || []);
     const lockGrants = Boolean(u.isOwnerAdmin);
-    if (currentGrants.length) {
-      for (const g of currentGrants) grantsHost.appendChild(createGrantRow(g, null, lockGrants));
-    } else {
-      grantsHost.appendChild(createGrantRow({ role: 'reader' }));
+    renderProfilesHost($('edit-profiles-host'), currentGrants, lockGrants);
+    const scopedOrLegacy = currentGrants.filter(g => !(g.role === 'autor' && !g.programId) && g.role !== 'gestor_planeacion');
+    if (scopedOrLegacy.length) {
+      for (const g of scopedOrLegacy) grantsHost.appendChild(createGrantRow(g, null, lockGrants));
+    } else if (!currentGrants.length) {
+      grantsHost.appendChild(createGrantRow({ role: 'consultor' }));
     }
     $('edit-add-grant').hidden = lockGrants;
     form.elements.fullName.focus();
@@ -4887,15 +5213,15 @@
     const principalId = form.elements.principalId.value;
     let grants;
     try {
-      grants = readGrantsFromHost($('edit-grants-host'));
+      grants = readGrantsFromHost($('edit-grants-host'), $('edit-profiles-host'));
     } catch (err) {
       setStatus(formatError(err), true);
       return;
     }
     const targetUser = adminUsers.find(u => u.id === principalId);
     const prevGrants = targetUser ? (targetUser.status === 'pending' ? (targetUser.intendedGrants || []) : (targetUser.grants || [])) : [];
-    const hadAdmin = prevGrants.some(g => g.role === 'admin');
-    const stillAdmin = grants.some(g => g.role === 'admin' || g.role === 'owner_admin');
+    const hadAdmin = prevGrants.some(g => g.role === 'admin' || g.role === 'gestor_planeacion');
+    const stillAdmin = grants.some(g => ['admin', 'owner_admin', 'superadministrador', 'gestor_planeacion'].includes(g.role));
     const confirmCfg = (hadAdmin && !stillAdmin)
       ? {
         title: 'Retirar rol de Administrador institucional',
