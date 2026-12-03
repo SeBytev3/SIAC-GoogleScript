@@ -856,7 +856,7 @@ test('7) siac43UserUpdate (pending/bound), setGrants en pending, rechazos no-adm
   }, admin.token);
   assert.equal(updPending.user.fullName, 'Nombre Actualizado');
   assert.equal(updPending.user.areaId, 'PLA');
-  assert.deepEqual(updPending.user.intendedGrants, [{ role: 'coordination', programId: ingId }]);
+  assert.deepEqual(updPending.user.intendedGrants, [{ role: 'gestor_planeacion', programId: ingId, capabilities: ['coordinate'] }]);
 
   // setGrants también funciona en cuentas pending actualizando intendedGrants
   h.rpcOk('registryMutate', {

@@ -1,0 +1,126 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const read = name => readFileSync(path.join(__dirname, '..', 'profiles', 'gmail43', 'src', name), 'utf8');
+const client = read('Siac43Client.html');
+const domain = read('Siac43Domain.gs');
+
+test('el historial y la jerarquía se recorren una vez por informe', () => {
+  const box = vm.createContext({ assert });
+  vm.runInContext(domain, box);
+  vm.runInContext(`
+    function counted(items) {
+      let reads = 0;
+      return { get reads() { return reads; }, *entries() { for (const item of items) { reads++; yield item; } } };
+    }
+    const sections = new Map([
+      ['a', { id: 'a', parentId: null }], ['b', { id: 'b', parentId: null }],
+      ['c', { id: 'c', parentId: 'a' }], ['d', { id: 'd', parentId: 'a' }],
+      ['e', { id: 'e', parentId: 'c' }], ['f', { id: 'f', parentId: 'b' }],
+    ]);
+    const source = counted(sections.values());
+    sections.values = () => source.entries();
+    const children = siac43SectionChildren_(sections);
+    assert.deepEqual(siac43FactorSubtreeIds_({ sections }, 'a', children), ['a', 'c', 'd', 'e']);
+    assert.deepEqual(siac43FactorSubtreeIds_({ sections }, 'b', children), ['b', 'f']);
+    assert.equal(source.reads, sections.size);
+
+    const history = [{sectionId:'a', observation:'Primera', actor:'p'}, {sectionId:'b', observation:'Otra', actor:'p'},
+      {sectionId:'a', observation:'Segunda', status:'requiere_ajustes', actor:'p'}, {sectionId:'a', actor:'p'}];
+    const events = counted(history);
+    const comments = siac43IndexSectionComments_({history:events.entries()},
+      new Map([['p',{fullName:'Persona',email:'p@example.test'}]]), value => value);
+    assert.deepEqual(comments.get('a').map(item => item.observation), ['Primera', 'Segunda']);
+    assert.equal(comments.get('b')[0].actorName, 'Persona');
+    assert.equal(comments.get('a')[1].status, 'requiere_ajustes');
+    assert.equal(events.reads, history.length);
+  `, box);
+});
+
+test('Mi espacio muestra el inicio sin renderizar Administración ni la matriz', async () => {
+  const calls = [];
+  const requests = [];
+  const elements = new Map();
+  const node = id => {
+    if (!elements.has(id)) elements.set(id, { hidden: id === 'workspace', dataset: {}, focus() {}, setAttribute() {} });
+    return elements.get(id);
+  };
+  const context = {
+    $: node, session: {}, workspaceLoadGen: 1, activeTab: 'workspace', currentReportId: '',
+    matrixRenderPending: false, adminRenderPending: false, document: {
+      body: node('body'), querySelector: node, querySelectorAll: () => [],
+    },
+    rpc: async (action, payload) => {
+      requests.push({ action, payload });
+      return { profile: { isAdmin: true } };
+    },
+    setStatus() {}, renderReportsFilters() {},
+    switchAdminSubtab() {}, adminSubtab: 'users', window: { addEventListener() {} },
+    reviewQueueRead: null, refreshReviewQueue() {},
+    renderNotifications() {}, isDirty: () => false, renderSeparatedDraft() {}, reportNavigationGen: 0,
+    renderWorkspaceTab: () => calls.push('workspace'), renderMatrixTab: () => calls.push('matrix'),
+    renderAdminTab: () => calls.push('users'), renderAdminModelPanel: () => calls.push('model'),
+    renderProgramGovernance: () => calls.push('programs'), renderAdministrativeHistory: () => calls.push('history'),
+  };
+  const start = client.indexOf('  function renderPendingWorkspaceTab(');
+  const from = start === -1 ? client.indexOf('  function switchTab(') : start;
+  const end = client.indexOf('  async function refreshAll(', from);
+  vm.runInNewContext(client.slice(from, end), context);
+  await context.loadWorkspaceGeneration(1);
+  assert.deepEqual(calls, ['workspace']);
+  assert.equal(requests[0].action, 'siac43MyWorkspace');
+  assert.equal(requests[0].payload.includeModel, false);
+  assert.equal(node('body').dataset.siacReady, '1');
+  context.switchTab('matrix');
+  context.switchTab('workspace');
+  context.switchTab('matrix');
+  context.switchTab('admin');
+  assert.deepEqual(calls, ['workspace', 'matrix', 'users', 'model', 'programs', 'history']);
+});
+
+test('abrir el informe activo carga estado, contenido y evidencias con una llamada', async () => {
+  const calls = [];
+  const flow = { editionId: 'e', source: 'live', active: true };
+  const report = { report: { id: 'r' }, editionId: 'e', source: 'live', sections: [{ id: 'a' }] };
+  const evidence = [{ title: 'Anexo' }];
+  const context = {
+    $: () => ({}), session: { expiresAt: Date.now() + 60000 },
+    currentReportId: 'r', currentEditionId: '', currentSectionId: 'a', loadReportGen: 0, workspaceLoadGen: 1,
+    reportBundleSupported: true, reportWriteRechecks: new Map(),
+    setStatus() {}, reportEditionKey: () => 'r:e', isDirty: () => false,
+    rpc: async action => { calls.push(action); return { flow, report, evidence }; },
+    renderReportView() {},
+  };
+  const start = client.indexOf('  async function loadReport(');
+  const end = client.indexOf('  function statusInfoForSection(', start);
+  vm.runInNewContext(client.slice(start, end), context);
+  assert.equal(await context.loadReport('r', '', { silent: true, keepSection: true, throwOnError: true }), true);
+  assert.deepEqual(calls, ['reportBundle']);
+  assert.equal(context.currentFlow, flow);
+  assert.equal(context.currentReport, report);
+  assert.equal(context.currentEvidence, evidence);
+});
+
+test('el acuse de invitación actualiza el directorio sin recargar Mi espacio', () => {
+  const existing = { id: 'old', fullName: 'Anterior', status: 'bound' };
+  const invited = { id: 'new', fullName: 'Invitada', areaId: 'PLA', status: 'pending' };
+  const context = {
+    adminUsers: [existing], matrixRenderPending: false,
+    wsData: { assignableUsers: [existing] },
+    renderAdminUsersList() {},
+    renderAdminGovernancePanel() { throw new Error('No cambió el titular'); },
+    refreshAdminDirectory() { throw new Error('Se esperaba usar el acuse'); },
+  };
+  const start = client.indexOf('  function updateAdminDirectoryUser(');
+  const end = client.indexOf("  $('invite-add-grant')", start);
+  vm.runInNewContext(client.slice(start, end), context);
+  context.updateAdminDirectoryUser({ principalId: 'new', user: invited });
+  assert.deepEqual(Array.from(context.adminUsers), [existing, invited]);
+  assert.equal(context.wsData.assignableUsers[1].status, 'pending');
+  assert.equal(context.matrixRenderPending, true);
+});

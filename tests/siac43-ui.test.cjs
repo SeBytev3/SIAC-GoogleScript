@@ -106,6 +106,14 @@ test('Correcciones puntuales: Matriz lista informes del programa incluso antes d
     await configureNewReport('Informe sin activar para el selector');
     await js(`document.getElementById('report-form').requestSubmit()`);
     await wait(`document.getElementById('active-report').textContent.includes('Informe sin activar para el selector')`, 'informe creado');
+    const reviewerForm = await page.eval(`({
+      visible: document.getElementById('workflow-activate').getClientRects().length > 0,
+      reviewers: document.getElementById('workflow-reviewer').options.length,
+      disabled: document.getElementById('workflow-activate-submit').disabled
+    })`);
+    assert.equal(reviewerForm.visible, true);
+    assert.ok(reviewerForm.reviewers > 0);
+    assert.equal(reviewerForm.disabled, false);
     await click('#nav-matrix');
     const reports = program => page.eval(`
       const p = document.getElementById('matrix-assign-program');
@@ -1215,7 +1223,7 @@ test('Compatibilidad GAS: buildPackage() de SIAC 4.3 pasa assertGasCompatibility
 test('Chromium E2E SIAC 4.3: UCC UI, OIDC directo, 4 facultades/22 programas, Usuarios, Matriz, .work-grid + dirty() + Revisión/Aprobación', chromiumGate, async () => {
   assert.ok(existsSync(DEV43_SCRIPT), `Falta ${DEV43_SCRIPT}`);
   const { startServer } = require(DEV43_SCRIPT);
-  const srv = await startServer({ port: 0, seedAutorIng: false });
+  const srv = await startServer({ port: 0, seedAutorIng: false, seedScopedCoordinator: true });
   let browser;
   try {
     browser = await launchChromium();
@@ -1355,25 +1363,20 @@ test('Chromium E2E SIAC 4.3: UCC UI, OIDC directo, 4 facultades/22 programas, Us
     await page.eval(`document.querySelector('[data-tab="admin"]').click(); return true;`);
     await waitFor(() => page.eval(`!document.getElementById('tab-admin').hidden`), 'pestaña Administración');
 
-    // BAJO #7: Validación amigable en cliente si rol author no tiene informe/sección seleccionados
     await page.eval(`
       const form = document.getElementById('admin-invite-form');
-      form.elements.email.value = 'autor.incompleto@gmail.com';
-      form.elements.fullName.value = 'Autor Incompleto';
+      form.elements.email.value = 'consultor.incompleto@gmail.com';
+      form.elements.fullName.value = 'Consultor Incompleto';
       form.elements.areaId.value = 'D ING';
       const roleSel = form.querySelector('.grant-role');
-      roleSel.value = 'author';
+      roleSel.value = 'consultor';
       roleSel.dispatchEvent(new Event('change', { bubbles: true }));
-      const progSel = form.querySelector('.grant-program');
-      const pOpt = [...progSel.options].find(o => o.textContent.includes('Ingeniería de Sistemas'));
-      progSel.value = pOpt.value;
-      progSel.dispatchEvent(new Event('change', { bubbles: true }));
       form.requestSubmit();
       return true;
     `);
-    await waitFor(() => page.eval(`document.getElementById('error').innerText.includes('informe y sección')`),
-      'aviso amigable cuando falta informe/sección para rol author');
-    const incompleteAdded = await page.eval(`document.getElementById('admin-users-list').innerText.includes('autor.incompleto@gmail.com')`);
+    await waitFor(() => page.eval(`document.getElementById('error').innerText.includes('Seleccione un programa')`),
+      'aviso cuando el perfil Consultor carece de programa');
+    const incompleteAdded = await page.eval(`document.getElementById('admin-users-list').innerText.includes('consultor.incompleto@gmail.com')`);
     assert.equal(incompleteAdded, false, 'No debe enviar invitación si falta informe o sección');
 
     // Invitar autor.ing@gmail.com con rol author en Ingeniería de Sistemas -> Factor 1 (por nombre legible)
@@ -1383,7 +1386,7 @@ test('Chromium E2E SIAC 4.3: UCC UI, OIDC directo, 4 facultades/22 programas, Us
       form.elements.fullName.value = 'Andrés Ramírez';
       form.elements.areaId.value = 'D ING';
       const roleSel = form.querySelector('.grant-role');
-      roleSel.value = 'author';
+      roleSel.value = 'autor';
       roleSel.dispatchEvent(new Event('change', { bubbles: true }));
       const lvlSel = form.querySelector('.grant-level');
       lvlSel.value = 'pregrado';
@@ -1409,25 +1412,6 @@ test('Chromium E2E SIAC 4.3: UCC UI, OIDC directo, 4 facultades/22 programas, Us
     await waitFor(() => page.eval(`document.getElementById('admin-users-list').innerText.includes('autor.ing@gmail.com')`),
       'autor.ing@gmail.com listado en Administración');
 
-    // Invitar coordinadora no-admin para validar selector de responsables en Matriz (MEDIO #4)
-    await page.eval(`
-      const form = document.getElementById('admin-invite-form');
-      form.elements.email.value = 'coord.noadmin@gmail.com';
-      form.elements.fullName.value = 'Coordinadora Programa';
-      form.elements.areaId.value = 'D ING';
-      const roleSel = form.querySelector('.grant-role');
-      roleSel.value = 'coordination';
-      roleSel.dispatchEvent(new Event('change', { bubbles: true }));
-      const progSel = form.querySelector('.grant-program');
-      const pOpt = [...progSel.options].find(o => o.textContent.includes('Ingeniería de Sistemas'));
-      progSel.value = pOpt.value;
-      progSel.dispatchEvent(new Event('change', { bubbles: true }));
-      form.requestSubmit();
-      return true;
-    `);
-    await waitFor(() => page.eval(`document.getElementById('admin-users-list').innerText.includes('coord.noadmin@gmail.com')`),
-      'coord.noadmin@gmail.com listado');
-
     // Invitar usuario de prueba para editar, desactivar y reactivar
     await page.eval(`
       const form = document.getElementById('admin-invite-form');
@@ -1435,7 +1419,7 @@ test('Chromium E2E SIAC 4.3: UCC UI, OIDC directo, 4 facultades/22 programas, Us
       form.elements.fullName.value = 'Usuario Prueba';
       form.elements.areaId.value = 'PLA';
       const roleSel = form.querySelector('.grant-role');
-      roleSel.value = 'reader';
+      roleSel.value = 'consultor';
       roleSel.dispatchEvent(new Event('change', { bubbles: true }));
       const progSel = form.querySelector('.grant-program');
       const pOpt = [...progSel.options].find(o => o.textContent.includes('Ingeniería de Sistemas'));
@@ -1861,8 +1845,8 @@ test('Contrato UI SIAC 4.3: runAction, notificaciones, gobierno, transferencia y
     'syncPrograms',
     'status-help-btn',
     'model_updated',
-    'Propietario / Administrador principal',
-    'Administrador institucional',
+    'Superadministrador',
+    'Gestor de Planeación',
   ]) {
     assert.ok(clientSrc.includes(symbol), `Siac43Client.html debe implementar ${symbol}`);
   }
@@ -1903,12 +1887,12 @@ test('Chromium E2E SIAC 4.3 Task 3: Fundador, Gobierno/Transferencia 2 pasos, ru
     await page.send('Page.navigate', { url: srv.url });
     await waitFor(() => page.eval(`Boolean(document.getElementById('google-signin-btn'))`), 'pantalla de ingreso');
 
-    // 1. Primer ingreso directo de siac44fundadordemo@gmail.com como Propietario / Administrador principal (owner_admin)
+    // 1. Primer ingreso directo de siac44fundadordemo@gmail.com como Superadministrador (owner_admin)
     await loginViaGoogle('siac44fundadordemo@gmail.com');
     const founderMeta = await page.eval(`document.getElementById('session-meta').innerText`);
-    assert.match(founderMeta, /Propietario \/ Administrador principal/);
+    assert.match(founderMeta, /Superadministrador/);
 
-    // Verificar en Administración -> Usuarios que Planeación Demo sigue conservada como Administrador institucional y gobierno visible
+    // Verificar en Administración -> Usuarios que Planeación Demo sigue conservada como Gestor de Planeación y gobierno visible
     await page.eval(`document.querySelector('[data-tab="admin"]').click(); return true;`);
     await waitFor(() => page.eval(`!document.getElementById('tab-admin').hidden`), 'pestaña Administración');
 
@@ -1919,7 +1903,7 @@ test('Chromium E2E SIAC 4.3 Task 3: Fundador, Gobierno/Transferencia 2 pasos, ru
       hasTransferForm: Boolean(document.getElementById('owner-transfer-propose-form') && !document.getElementById('owner-transfer-propose-form').hidden),
     })`);
     assert.match(govCheck.planeacionDemoText, /Activo/);
-    assert.match(govCheck.planeacionDemoText, /Administrador institucional/);
+    assert.match(govCheck.planeacionDemoText, /Gestor de Planeación/);
     assert.equal(govCheck.founderButtons.some(t => /Desactivar|Revocar/i.test(t)), false,
       'owner_admin no puede ser suspendido ni revocado');
     assert.match(govCheck.govPanelText, /Google Cloud.*Apps Script.*Google Sheets.*Google Drive|Google Cloud/i);
@@ -1932,7 +1916,7 @@ test('Chromium E2E SIAC 4.3 Task 3: Fundador, Gobierno/Transferencia 2 pasos, ru
       form.elements.fullName.value = 'Delegado Institucional';
       form.elements.areaId.value = 'PLA';
       const roleSel = form.querySelector('.grant-role');
-      roleSel.value = 'admin';
+      roleSel.value = 'gestor_planeacion';
       roleSel.dispatchEvent(new Event('change', { bubbles: true }));
       form.requestSubmit();
       return true;
@@ -1947,7 +1931,7 @@ test('Chromium E2E SIAC 4.3 Task 3: Fundador, Gobierno/Transferencia 2 pasos, ru
       form.elements.fullName.value = 'Sofía Apoyo';
       form.elements.areaId.value = 'D ING';
       const roleSel = form.querySelector('.grant-role');
-      roleSel.value = 'author';
+      roleSel.value = 'autor';
       roleSel.dispatchEvent(new Event('change', { bubbles: true }));
       const progSel = form.querySelector('.grant-program');
       const pOpt = [...progSel.options].find(o => o.textContent.includes('Ingeniería de Sistemas'));
@@ -1993,7 +1977,7 @@ test('Chromium E2E SIAC 4.3 Task 3: Fundador, Gobierno/Transferencia 2 pasos, ru
     await page.eval(`document.querySelector('[data-tab="admin"]').click(); return true;`);
     await waitFor(() => page.eval(`!document.getElementById('tab-admin').hidden`), 'Administración como admin no-owner');
     const nonOwnerRestrictions = await page.eval(`({
-      canSelectAdminInInvite: [...document.querySelector('#admin-invite-form .grant-role').options].some(o => o.value === 'admin' && !o.disabled),
+      canSelectAdminInInvite: [...document.querySelector('#admin-invite-form .grant-role').options].some(o => o.value === 'gestor_planeacion' && !o.disabled),
       founderEditBtns: document.querySelectorAll('[data-user-email="siac44fundadordemo@gmail.com"] button').length,
       otherAdminBtns: document.querySelectorAll('[data-user-email="planeacion.ucc@gmail.com"] button').length,
       proposeFormVisible: Boolean(document.getElementById('owner-transfer-propose-form') && !document.getElementById('owner-transfer-propose-form').hidden),
@@ -2281,10 +2265,10 @@ test('Chromium E2E SIAC 4.3 Task 3: Fundador, Gobierno/Transferencia 2 pasos, ru
     `);
     await waitFor(() => page.eval(`Boolean(document.getElementById('confirm-dialog')?.open)`), 'confirmación de aceptación');
     await page.eval(`document.getElementById('confirm-dialog-accept').click(); return true;`);
-    await waitFor(() => page.eval(`document.getElementById('session-meta').innerText.includes('Propietario / Administrador principal')`),
-      'Planeación Demo asume Propietario / Administrador principal');
+    await waitFor(() => page.eval(`document.getElementById('session-meta').innerText.includes('Superadministrador')`),
+      'Planeación Demo asume Superadministrador');
     const afterTransferDir = await page.eval(`document.querySelector('[data-user-email="siac44fundadordemo@gmail.com"]').innerText`);
-    assert.match(afterTransferDir, /Administrador institucional/, 'Fundador conservado como Administrador institucional (keep_admin)');
+    assert.match(afterTransferDir, /Gestor de Planeación/, 'Fundador conservado como Gestor de Planeación (keep_admin)');
 
     // Responsive 390x844 con paneles avanzados y notificaciones abiertas -> cero desbordamiento
     await page.send('Emulation.setDeviceMetricsOverride', {
@@ -3367,11 +3351,9 @@ test('Chromium E2E SIAC 4.4: ingreso sin Google (código temporal, cambio obliga
       form.elements.email.value = 'docente.externo@ucc.edu.co';
       form.elements.fullName.value = 'Docente Externo UCC';
       form.elements.areaId.value = 'PLA';
-      const autChk = document.querySelector('#invite-profiles-host .profile-chk-autor');
-      autChk.checked = true;
-      autChk.dispatchEvent(new Event('change', { bubbles: true }));
-      const row = form.querySelector('#invite-grants-host .grant-row');
-      if (row) row.remove();
+      const roleSel = form.querySelector('.grant-role');
+      roleSel.value = 'autor';
+      roleSel.dispatchEvent(new Event('change', { bubbles: true }));
       form.requestSubmit();
       return true;
     `);
@@ -3379,6 +3361,12 @@ test('Chromium E2E SIAC 4.4: ingreso sin Google (código temporal, cambio obliga
       'usuario no-Gmail invitado con perfil Autor');
     const inviteCardText = await page.eval(`document.querySelector('[data-user-email="docente.externo@ucc.edu.co"]').innerText`);
     assert.match(inviteCardText, /Autor/);
+
+    const profiles = await page.eval(`
+      [...document.querySelector('#invite-grants-host .grant-role').options]
+        .filter(option => option.value).map(option => [option.textContent, option.disabled])`);
+    assert.deepEqual(profiles, [['Consultor', false], ['Autor', false],
+      ['Gestor de Planeación', false], ['Superadministrador', true]]);
 
     // 2. Usuario no-Gmail solicita código temporal de 6 dígitos, lo verifica y completa cambio obligatorio de contraseña
     await logout();
@@ -3454,11 +3442,12 @@ test('Chromium E2E SIAC 4.4: ingreso sin Google (código temporal, cambio obliga
     await page.eval(`document.querySelector('[data-user-email="docente.externo@ucc.edu.co"] .btn-edit-user').click(); return true;`);
     await waitFor(() => page.eval(`!document.getElementById('admin-edit-panel').hidden`), 'panel editar usuario abierto');
     await page.eval(`
-      const gestorChk = document.querySelector('#edit-profiles-host .profile-chk-gestor');
-      gestorChk.checked = true;
-      gestorChk.dispatchEvent(new Event('change', { bubbles: true }));
-      const revChk = document.querySelector('#edit-profiles-host .profile-chk-gestor-review');
-      revChk.checked = false;
+      document.getElementById('edit-add-grant').click();
+      const row = document.querySelector('#edit-grants-host .grant-row:last-child');
+      const roleSel = row.querySelector('.grant-role');
+      roleSel.value = 'gestor_planeacion';
+      roleSel.dispatchEvent(new Event('change', { bubbles: true }));
+      row.querySelector('.grant-cap-review').checked = false;
       document.getElementById('admin-edit-form').requestSubmit();
       return true;
     `);

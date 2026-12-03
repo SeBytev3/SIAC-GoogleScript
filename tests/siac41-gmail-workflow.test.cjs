@@ -23,7 +23,7 @@ const denied = (result, code) => {
 
 function fixture({ localHeaders = ['Valor'] } = {}) {
   let held = false, next = 500, enabled = true, registered = 0, locks;
-  const events = [], principals = new Map(), ports = {}, counters = { decode: 0, stage: 0, read: 0, callback: 0 };
+  const events = [], principals = new Map(), ports = {}, counters = { decode: 0, stage: 0, read: 0, callback: 0, transactions: 0 };
   const unlocked = () => assert.equal(held, false, 'external I/O inside journal/registry lock');
   const inLock = work => {
     unlocked();
@@ -44,6 +44,7 @@ function fixture({ localHeaders = ['Valor'] } = {}) {
     requirePrivateCustody() { unlocked(); runtime.requireConfig(); ports.custody?.(); return config; },
     journalTransaction(work) {
       runtime.requireConfig();
+      counters.transactions++;
       let staged;
       const result = inLock(s => work(json(events), event => {
         assert.equal(staged, undefined); staged = json(event);
@@ -224,6 +225,37 @@ test('canonical report parent and exact edition deny scope substitution', () => 
   denied(f.rpc(f.admin, 'getReport', { reportId: one.reportId }), 'NOT_FOUND');
   assert.deepEqual(f.run(f.admin, 'list').reports, []);
   assert.deepEqual(f.run(f.author, 'list').reports.map(r => r.id), [one.reportId]);
+});
+
+test('one journal transaction returns the same scoped report, workflow and evidence', () => {
+  const f = fixture(), w = f.setup();
+  const request = { reportId: w.reportId };
+  w.advance(f.author, 'saveContent', { sectionId: 'a', revision: 1, content: 'Texto para revisión' });
+  w.advance(f.author, 'evidenceLink', { sectionIds: ['a'], title: 'Anexo visible', url: 'https://example.com/visible' });
+  const verify = who => {
+    const start = f.counters.transactions;
+    const bundle = f.run(who, 'reportBundle', request);
+    assert.equal(f.counters.transactions - start, 1);
+    const flow = f.run(who, 'workflowGet', request);
+    const view = { ...request, editionId: flow.editionId, source: flow.source };
+    assert.deepEqual(bundle, {
+      flow,
+      report: f.run(who, 'getReport', view),
+      evidence: f.run(who, 'evidenceList', view).items,
+    });
+    assert.equal(f.counters.transactions - start, 4);
+    return bundle;
+  };
+  assert.deepEqual(verify(f.author).report.sections.map(s => s.id), ['a']);
+  assert.equal(verify(f.coord).flow.source, 'live');
+  denied(f.rpc(f.reader, 'reportBundle', request), 'NOT_FOUND');
+  denied(f.rpc(f.other, 'reportBundle', request), 'NOT_FOUND');
+  w.transition(f.coord, 'submit');
+  assert.equal(verify(f.reviewer).flow.source, 'frozen');
+  w.transition(f.reviewer, 'validate');
+  assert.equal(verify(f.approver).flow.source, 'frozen');
+  w.transition(f.approver, 'approve');
+  assert.deepEqual(verify(f.reader).report.sections.map(s => s.id), ['a']);
 });
 
 test('separated author, reviewer and approver use exact editions and eligible report roster', () => {

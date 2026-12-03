@@ -32,7 +32,7 @@ function siacGmailRequest_(action, payload) {
         allowed = required = ['action', 'requestId', ...SIAC_GMAIL_REGISTRY_ACTION_FIELDS_[payload.action]];
         break;
       }
-      case 'getReport': case 'workflowGet':
+      case 'getReport': case 'workflowGet': case 'reportBundle':
         allowed = ['reportId', ...extra, 'editionId', 'sectionId', 'source'];
         required = ['reportId']; break;
       case 'workflowReadEdition':
@@ -232,12 +232,26 @@ function siacGmailMaterialsCommand_(request, config) {
   return { eventId, domain: { ...payload, ...update, tables: [...update.tables, ...preserved] } };
 }
 
+function siacGmailActivationPolicy_(policy, sections) {
+  if (!policy) return policy;
+  const scoped = { ...policy };
+  for (const key of ['requiredSectionIds', 'requiredTableSectionIds', 'requiredEvidenceSectionIds']) {
+    if (Array.isArray(policy[key])) scoped[key] = policy[key].filter(id => sections.has(id));
+  }
+  return scoped;
+}
+
 function siacGmailRunMutation_(action, payload, runtime, token) {
   const invoke = (request, options) => {
     const config = runtime.config;
     const { eventId, domain } = action === 'saveMaterials' ? siacGmailMaterialsCommand_(request, config) :
       { domain: request.access.domainPayload ?? payload };
-    return siacGmailDomain_(request, config, (context, actor) => siacRun_(action, domain, context, actor), { ...options, eventId });
+    return siacGmailDomain_(request, config, (context, actor) => {
+      if (action === 'workflowActivate') {
+        context.workflowPolicy = siacGmailActivationPolicy_(context.workflowPolicy, request.access.entry.sections);
+      }
+      return siacRun_(action, domain, context, actor);
+    }, { ...options, eventId });
   };
   const result = siacGmailInJournal_(runtime, token, action, payload, request => invoke(request));
   // A change made after the journal provider call can revoke an otherwise
@@ -434,6 +448,15 @@ function siacGmailRpc_(runtime, action, payload, token) {
     case 'evidenceUpload': return siacGmailUpload_(runtime, token, payload);
     case 'evidenceDownload': return siacGmailDownload_(runtime, token, payload);
     case 'exportDocument': return siacGmailExport_(runtime, token, payload);
+    case 'reportBundle':
+      return siacGmailInJournal_(runtime, token, 'workflowGet', payload, ({ access, principal, registry }) => {
+        const flow = siacGmailWorkflowDto_(access, principal, registry, config);
+        return {
+          flow,
+          report: siacGmailReportViewDto_(access, principal, registry, config),
+          evidence: flow.active ? siacGmailEvidenceDtos_(access, siacGmailText_(config)) : [],
+        };
+      });
     case 'list': case 'workflowGet': case 'getReport': case 'workflowReadEdition': case 'evidenceList':
     case 'evidenceOperationStatus':
       return siacGmailInJournal_(runtime, token, action, payload, request => {

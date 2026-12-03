@@ -38,12 +38,12 @@
   const STATUS_HELP = {
     pendiente: {
       meaning: 'Significado: Sección asignada sin avances guardados todavía.',
-      actor: 'Quién realiza la transición: Responsable / Autor asignado a la sección.',
+      actor: 'Quién realiza la transición: Autor asignado a la sección.',
       next: 'Siguiente acción: Redactar contenido, adjuntar evidencias y guardar avance o enviar a revisión.',
     },
     en_elaboracion: {
       meaning: 'Significado: La persona responsable está redactando o ajustando el borrador de la sección.',
-      actor: 'Quién realiza la transición: Responsable / Autor asignado a la sección.',
+      actor: 'Quién realiza la transición: Autor asignado a la sección.',
       next: 'Siguiente acción: Completar el contenido y evidencias y pulsar «Enviar a revisión».',
     },
     en_revision: {
@@ -53,7 +53,7 @@
     },
     requiere_ajustes: {
       meaning: 'Significado: Devuelta por revisión con observaciones; vuelve a ser editable para el autor.',
-      actor: 'Quién realiza la transición: Responsable / Autor asignado a la sección.',
+      actor: 'Quién realiza la transición: Autor asignado a la sección.',
       next: 'Siguiente acción: Atender la observación registrada, guardar cambios y reenviar a revisión.',
     },
     aprobado: {
@@ -106,19 +106,11 @@
   }
 
   const ROLE_LABELS = {
-    owner_admin: 'Propietario / Administrador principal',
-    superadministrador: 'Superadministrador',
-    admin: 'Administrador institucional',
-    gestor_planeacion: 'Gestor de Planeación',
-    coordination: 'Coordinación',
-    author: 'Responsable / Autor',
-    autor: 'Autor',
-    reviewer: 'Revisor',
-    approver: 'Aprobación',
-    reader: 'Consulta',
     consultor: 'Consultor',
+    autor: 'Autor',
+    gestor_planeacion: 'Gestor de Planeación',
+    superadministrador: 'Superadministrador',
   };
-
   const PRIORITY_LABELS = {
     alta: 'Alta',
     media: 'Media',
@@ -254,6 +246,12 @@
   let programGovernance = null;
   let adminAudit = [];
   let workspaceLoadGen = 0;
+  let reportBundleSupported = false;
+  const reportRefreshes = new Map();
+  let reviewQueueRead = null;
+  let workspaceRenderPending = false;
+  let matrixRenderPending = false;
+  let adminRenderPending = false;
   let adminSubtab = 'users';
   let notificationsList = [];
   let unreadCount = 0;
@@ -615,7 +613,7 @@
   const READ_ONLY_RPC_ACTIONS = new Set([
     'siac43MyWorkspace', 'list', 'siac43UsersList', 'siac42PlanningReports', 'siac43ModelGet',
     'siac43NotificationsList', 'siac43UserAudit', 'workflowGet', 'getReport',
-    'workflowReadEdition', 'evidenceList', 'evidenceOperationStatus', 'siac42DeadlineGet',
+    'workflowReadEdition', 'reportBundle', 'evidenceList', 'evidenceOperationStatus', 'siac42DeadlineGet',
     'siac42DeadlineInbox', 'siac43CheckProgramName',
   ]);
 
@@ -759,6 +757,8 @@
       authAttempt = null;
     }
     $('entry-fallback').hidden = true;
+    $('google-open-link').hidden = true;
+    $('google-open-link').removeAttribute('href');
     $('handoff-fallback-form').reset();
   }
 
@@ -781,9 +781,20 @@
     adminUsersMeta = { isOwnerAdmin: false, ownerAdminId: null, ownershipTransfer: null };
     planningReports = { programs: [], reports: [] };
     modelData = null;
+    reportBundleSupported = false;
+    reportRefreshes.clear();
+    reviewQueueRead = null;
+    workspaceRenderPending = false;
     programGovernance = null;
     adminAudit = [];
     workspaceLoadGen++;
+    matrixRenderPending = false;
+    adminRenderPending = false;
+    for (const id of ['program', 'report', 'factor', 'user', 'supports', 'aspects']) {
+      const field = $('matrix-assign-' + id);
+      field.onchange = null;
+      field.replaceChildren();
+    }
     previousReportFilters = {};
     switchAdminSubtab('users');
     closeProgramRequest(false);
@@ -980,6 +991,28 @@
     }
   }
 
+  function prepareGooglePopup() {
+    let popup;
+    try {
+      popup = window.open('', 'siac-google-oidc', 'width=520,height=640');
+      if (!popup) return null;
+      const page = popup.document;
+      page.title = 'Ingreso al SIAC · Conectando con Google';
+      const heading = page.createElement('h1');
+      heading.textContent = 'Ingreso al SIAC';
+      const progress = page.createElement('p');
+      progress.setAttribute('role', 'status');
+      progress.textContent = 'Conectando con Google para seleccionar su cuenta…';
+      Object.assign(page.body.style, {
+        margin: '2rem', fontFamily: 'system-ui, sans-serif', color: '#123c55',
+      });
+      page.body.replaceChildren(heading, progress);
+    } catch (_) {
+      // A named popup can still hold a cross-origin Google page from a previous attempt.
+    }
+    return popup || null;
+  }
+
   $('google-signin-btn').addEventListener('click', async () => {
     if (session || authBusy) return;
     clearAttempt();
@@ -989,11 +1022,13 @@
     setStatus('Conectando con Google…', false);
     setStatus('', true);
 
-    let popup = null;
-    try {
-      popup = window.open('about:blank', 'siac-google-oidc', 'width=520,height=640');
-    } catch (_) {
-      popup = null;
+    const popup = prepareGooglePopup();
+    if (!document.head.querySelector?.('link[data-google-oidc]')) {
+      const connection = document.createElement('link');
+      connection.rel = 'preconnect';
+      connection.href = new URL(oauthEndpoint).origin;
+      connection.setAttribute('data-google-oidc', '');
+      document.head.appendChild(connection);
     }
 
     try {
@@ -1060,11 +1095,16 @@
       $('google-signin-btn').disabled = false;
 
       if (popup && !popup.closed) {
-        popup.location.href = url;
-      } else {
-        window.open(url, 'siac-google-oidc', 'width=520,height=640');
+        try {
+          popup.location.href = url;
+          setStatus('Complete la selección de cuenta en la ventana emergente de Google.', false);
+          return;
+        } catch (_) {}
       }
-      setStatus('Complete la selección de cuenta en la ventana emergente de Google.', false);
+      const link = $('google-open-link');
+      link.href = url;
+      link.hidden = false;
+      setStatus('Abra Google para seleccionar su cuenta.', false);
     } catch (err) {
       if (popup && !popup.closed) try { popup.close(); } catch (_) {}
       if (gen === authGen) {
@@ -1310,21 +1350,32 @@
   }
 
   function formatGrantReadable(grant) {
-    const role = ROLE_LABELS[grant.role] || grant.role;
-    if (grant.role === 'gestor_planeacion') {
-      if (!Array.isArray(grant.capabilities)) return role;
-      const tags = [];
-      if (grant.capabilities.includes('assign')) tags.push('Asignación');
-      if (grant.capabilities.includes('review')) tags.push('Revisión');
-      return tags.length ? (role + ' (' + tags.join(', ') + ')') : role;
-    }
-    if (grant.role === 'admin' || grant.role === 'owner_admin' || grant.role === 'superadministrador') return role;
+    const role = ROLE_LABELS[grant.role];
     if (grant.role === 'autor' && !grant.programId) return role + ' (Institucional)';
-    const parts = [role];
+    const tags = { assign: 'Asignación', coordinate: 'Gestión del informe', review: 'Revisión', approve: 'Aprobación',
+      approved: 'Ediciones aprobadas', assigned: 'Secciones asignadas' };
+    const capabilities = (grant.capabilities || []).map(capability => tags[capability]).filter(Boolean);
+    const parts = [capabilities.length ? role + ' (' + capabilities.join(', ') + ')' : role];
     if (grant.programId) parts.push(programNameById(grant.programId));
     if (grant.reportId) parts.push(reportTitleById(grant.reportId));
     if (grant.sectionId && grant.reportId) parts.push(sectionTitleById(grant.reportId, grant.sectionId));
     return parts.join(' · ');
+  }
+
+  function renderPendingWorkspaceTab() {
+    if (activeTab === 'workspace' && workspaceRenderPending) {
+      renderWorkspaceTab();
+      workspaceRenderPending = false;
+    } else if (activeTab === 'matrix' && matrixRenderPending) {
+      renderMatrixTab();
+      matrixRenderPending = false;
+    } else if (activeTab === 'admin' && adminRenderPending) {
+      renderAdminTab();
+      renderAdminModelPanel();
+      renderProgramGovernance();
+      renderAdministrativeHistory();
+      adminRenderPending = false;
+    }
   }
 
   function switchTab(tabName) {
@@ -1348,7 +1399,15 @@
       const panel = $('tab-' + panelId);
       if (panel) panel.hidden = panelId !== tabName;
     }
+    renderPendingWorkspaceTab();
     if (changedTab) renderSeparatedDraft();
+    if (changedTab && (tabName === 'workspace' || tabName === 'reports')) refreshReviewQueue();
+    if (changedTab && tabName === 'admin' && !modelData && wsData?.profile?.capabilities?.model) {
+      runAction({
+        key: 'load-admin-model', kind: 'read', execute: () => refreshAdminModel(),
+        successMessage: '', silentToast: true,
+      });
+    }
     return true;
   }
 
@@ -1393,9 +1452,10 @@
     delete document.body.dataset.siacReady;
     setStatus('Cargando espacio de trabajo…', false);
     setStatus('', true);
-    const ws = (await rpc('siac43MyWorkspace', { includeBundle: true })) || {};
+    const ws = (await rpc('siac43MyWorkspace', { includeBundle: true, includeModel: activeTab === 'admin' })) || {};
     if (gen !== workspaceLoadGen || !session) return;
     const bundle = ws.bundle || {};
+    reportBundleSupported = bundle.reportBundle === true;
     const list = bundle.list || { programs: [], reports: [], macrostructures: [], capabilities: {} };
     wsData = ws;
     listData = list;
@@ -1406,12 +1466,16 @@
 
     const p = ws.profile || {};
     const adminTab = document.querySelector('[data-tab="admin"]');
-    adminTab.hidden = !p.isAdmin;
+    const canAccessAdministration = Boolean(p.canAccessAdministration || p.isAdmin);
+    adminTab.hidden = !canAccessAdministration;
+    $('admin-scope-notice').hidden = !canAccessAdministration || p.isAdmin;
+    $('admin-submodules').hidden = !p.isAdmin;
+    switchAdminSubtab(adminSubtab);
 
     const canSeeReports = (list.reports && list.reports.length > 0) ||
       (list.programs && list.programs.some(item => item.canCreateReport)) || p.isAdmin;
     document.querySelector('[data-tab="reports"]').hidden = !canSeeReports;
-    if ((!p.isAdmin && activeTab === 'admin') || (!canSeeReports && activeTab === 'reports')) {
+    if ((!canAccessAdministration && activeTab === 'admin') || (!canSeeReports && activeTab === 'reports')) {
       clearReportView(true);
       switchTab('workspace');
     }
@@ -1449,23 +1513,17 @@
     if (gen !== workspaceLoadGen || !session) return;
     renderNotifications();
     renderWorkspaceTab();
-    renderMatrixTab();
-    if (p.isAdmin) {
-      renderAdminTab();
-      renderAdminModelPanel();
-      renderProgramGovernance();
-      renderAdministrativeHistory();
-    }
+    workspaceRenderPending = false;
+    matrixRenderPending = true;
+    adminRenderPending = Boolean(p.isAdmin);
+    renderPendingWorkspaceTab();
 
     $('session-label').textContent = p.fullName || p.email || 'Sesión activa';
     const metaParts = [];
     if (p.email) metaParts.push(p.email);
     if (p.areaId) metaParts.push('Área ' + p.areaId);
-    if (p.isOwnerAdmin) metaParts.push(ROLE_LABELS.owner_admin);
-    else if (p.isAdmin) metaParts.push(ROLE_LABELS.admin);
-    else if (p.roles && p.roles.length) metaParts.push(p.roles.map(r => ROLE_LABELS[r] || r).join(', '));
     if (Array.isArray(p.cumulativeProfiles) && p.cumulativeProfiles.length) {
-      metaParts.push('Perfiles: ' + p.cumulativeProfiles.map(r => ROLE_LABELS[r] || r).join(', '));
+      metaParts.push('Perfiles: ' + p.cumulativeProfiles.map(r => ROLE_LABELS[r]).filter(Boolean).join(', '));
     }
     $('session-meta').textContent = metaParts.join(' · ');
     $('session-meta').hidden = false;
@@ -1483,6 +1541,88 @@
     if (generation !== workspaceLoadGen) throw OBSOLETE_WORKSPACE;
     if (message) setStatus(message, false);
     return generation;
+  }
+
+  async function refreshReportAfterWrite(reportId, message) {
+    if (!reportBundleSupported) return refreshAll(message);
+    if (!reportId) throw { message: 'No se pudo identificar el informe actualizado.' };
+    const previousWorkspace = wsData;
+    const sequence = {};
+    reportRefreshes.set(reportId, sequence);
+    try {
+      const update = await rpc('siac43MyWorkspace', { reportId });
+      if (wsData !== previousWorkspace || reportRefreshes.get(reportId) !== sequence) return;
+      const merge = (before, after) => [
+        ...(before || []).filter(item => item.reportId !== reportId),
+        ...(after || []),
+      ];
+      wsData.myTasks = merge(wsData.myTasks, update.myTasks);
+      wsData.reviewQueue = merge(wsData.reviewQueue, update.reviewQueue);
+      wsData.summary.programs = merge(wsData.summary.programs, update.summary.programs);
+      const dl = wsData.deadlinesSummary;
+      dl.today = update.deadlinesSummary.today;
+      dl.overdueItems = merge(dl.overdueItems, update.deadlinesSummary.overdueItems);
+      dl.upcomingItems = merge(dl.upcomingItems, update.deadlinesSummary.upcomingItems);
+      dl.overdueCount = dl.overdueItems.length;
+      dl.upcomingCount = dl.upcomingItems.length;
+      workspaceRenderPending = true;
+      matrixRenderPending = true;
+      renderPendingWorkspaceTab();
+      if (activeTab === 'reports' && currentReportId === reportId) {
+        await loadReport(reportId, currentEditionId, { keepSection: true, silent: true, throwOnError: true });
+      }
+      if (message) setStatus(message, false);
+    } finally {
+      if (reportRefreshes.get(reportId) === sequence) reportRefreshes.delete(reportId);
+    }
+  }
+
+  function refreshReviewQueue() {
+    const workspace = wsData;
+    if (reviewQueueRead || !reportBundleSupported || !session ||
+        !(workspace?.profile?.capabilities?.review || workspace?.profile?.scopeCapabilities?.review)) return;
+    const request = rpc('siac43MyWorkspace', { scope: 'review' });
+    reviewQueueRead = request;
+    request.then(result => {
+      if (wsData !== workspace || reviewQueueRead !== request) return;
+      if (reportRefreshes.size) return;
+      const previouslyReviewable = currentEditorReviewItem();
+      workspace.reviewQueue = result.reviewQueue;
+      if (activeTab === 'workspace') renderWorkspaceReviewQueue();
+      if (activeTab === 'reports' && currentSectionId &&
+          (previouslyReviewable || currentEditorReviewItem()) && !isDirty()) {
+        selectSection(currentSectionId, true);
+      }
+    }).catch(() => {}).finally(() => {
+      if (reviewQueueRead === request) reviewQueueRead = null;
+    });
+  }
+
+  window.addEventListener('focus', () => {
+    if (activeTab === 'workspace' || activeTab === 'reports') refreshReviewQueue();
+  });
+
+  async function refreshReportList(scope = 'reports') {
+    if (!reportBundleSupported) return refreshAll();
+    const previous = wsData;
+    const result = await rpc('siac43MyWorkspace', { scope });
+    if (wsData !== previous || !session) throw OBSOLETE_WORKSPACE;
+    listData = result.list;
+    wsData.archivedReports = result.archivedReports || [];
+    if (result.planningReports) planningReports = result.planningReports;
+    if (scope === 'programs') {
+      wsData.catalog = result.catalog;
+      wsData.institutionalPrograms = result.institutionalPrograms;
+      wsData.archivedPrograms = result.archivedPrograms;
+      programGovernance = result.programGovernance;
+      renderProgramGovernance();
+      renderAdministrativeHistory();
+      workspaceRenderPending = true;
+      matrixRenderPending = true;
+      renderPendingWorkspaceTab();
+    }
+    renderReportsFilters();
+    return workspaceLoadGen;
   }
 
   $('workspace-refresh-btn').addEventListener('click', ev => {
@@ -1505,7 +1645,13 @@
       button: ev.currentTarget,
       loadingText: 'Actualizando…',
       pendingMessage: 'Actualizando informes…',
-      execute: () => refreshAll('Informes actualizados.'),
+      execute: async () => {
+        if (!reportBundleSupported) return refreshAll('Informes actualizados.');
+        await refreshReportList();
+        if (currentReportId) {
+          await loadReport(currentReportId, currentEditionId, { keepSection: true, silent: true, throwOnError: true });
+        }
+      },
       successMessage: 'Informes actualizados.',
       silentToast: true,
     });
@@ -1840,10 +1986,8 @@
     const summaryText = [];
     if (p.fullName) summaryText.push(p.fullName);
     if (p.areaId) summaryText.push('Área: ' + p.areaId);
-    if (p.isOwnerAdmin) summaryText.push('Rol: ' + ROLE_LABELS.owner_admin);
-    else if (p.roles && p.roles.length) summaryText.push('Roles: ' + p.roles.map(r => ROLE_LABELS[r] || r).join(', '));
     if (Array.isArray(p.cumulativeProfiles) && p.cumulativeProfiles.length) {
-      summaryText.push('Perfiles: ' + p.cumulativeProfiles.map(r => ROLE_LABELS[r] || r).join(', '));
+      summaryText.push('Perfiles: ' + p.cumulativeProfiles.map(r => ROLE_LABELS[r]).filter(Boolean).join(', '));
     }
     $('my-profile-summary').textContent = summaryText.join(' · ');
     const actions = $('ws-quick-actions');
@@ -2090,68 +2234,7 @@
     renderAlertList('overdue-tasks-list', overdueItems, 'No hay actividades atrasadas.', true);
     renderAlertList('upcoming-tasks-list', upcomingItems, 'No hay actividades próximas a vencer en los próximos 7 días.', false);
 
-    // Cola de revisión
-    const queue = wsData.reviewQueue || [];
-    const roles = p.roles || [];
-    const canSeeQueue = p.isAdmin || roles.includes('reviewer') || roles.includes('approver') || roles.includes('coordination') || queue.length > 0;
-    const queueSec = $('review-queue-section');
-    queueSec.hidden = !canSeeQueue;
-    const queueHost = $('review-queue-list');
-    queueHost.replaceChildren();
-    if (canSeeQueue) {
-      if (!queue.length) {
-        add(queueHost, 'p', 'No hay envíos de otros responsables pendientes de revisión.').className = 'muted';
-      } else {
-        for (const item of queue) {
-          const card = add(queueHost, 'article');
-          card.className = 'review-item';
-          const head = add(card, 'div');
-          head.className = 'task-head';
-          const left = add(head, 'div');
-          add(left, 'h4', item.sectionTitle);
-          add(left, 'p', item.pathLabel).className = 'muted';
-          const badgeGroup = add(head, 'span');
-          badgeGroup.className = 'inline-badge-group';
-          const badge = add(badgeGroup, 'span', STATUS_LABELS[item.status] || 'En revisión');
-          badge.className = 'status-badge status-en_revision';
-          badgeGroup.appendChild(createStatusHelpButton(item.status || 'en_revision'));
-
-          const info = [];
-          if (item.submittedByName) info.push('Enviado por: ' + item.submittedByName);
-          if (item.submittedAt) info.push('Fecha: ' + item.submittedAt.slice(0, 10));
-          info.push('Evidencias: ' + (item.evidenceCount || 0));
-          add(card, 'p', info.join(' · ')).className = 'meta-note';
-
-          if (item.content) {
-            const preview = add(card, 'p', item.content);
-            preview.className = 'notice';
-          }
-          appendCommentsBlock(card, item.comments);
-
-          const obsLabel = add(card, 'label', 'Observación de revisión');
-          const obsInput = add(obsLabel, 'textarea');
-          obsInput.rows = 2;
-          obsInput.maxLength = 2000;
-          obsInput.placeholder = 'Escriba una observación (obligatoria al devolver para ajustes)';
-          const draftKey = reviewDraftKey('queue', item);
-          obsInput.value = reviewDrafts.get(draftKey) || '';
-          obsInput.addEventListener('input', () => rememberReviewDraft(draftKey, obsInput.value));
-
-          const bar = add(card, 'div');
-          bar.className = 'toolbar';
-          const approveBtn = add(bar, 'button', 'Aprobar');
-          approveBtn.type = 'button';
-          approveBtn.className = 'accent btn-approve-review';
-          const returnBtn = add(bar, 'button', 'Devolver con ajustes');
-          returnBtn.type = 'button';
-          returnBtn.className = 'secondary btn-return-review';
-
-          bindReviewDecisionControls(card, item, [approveBtn, returnBtn]);
-          approveBtn.addEventListener('click', () => handleReviewDecision(item, 'aprobado', obsInput.value, draftKey, approveBtn));
-          returnBtn.addEventListener('click', () => handleReviewDecision(item, 'requiere_ajustes', obsInput.value, draftKey, returnBtn));
-        }
-      }
-    }
+    renderWorkspaceReviewQueue();
 
     // Tabla resumen por programa y avance por Factor
     const sumHost = $('summary-table-host');
@@ -2275,6 +2358,70 @@
     else reviewDrafts.delete(key);
   }
 
+  function renderWorkspaceReviewQueue() {
+    const p = wsData?.profile || {};
+    const queue = wsData.reviewQueue || [];
+    const canSeeQueue = p.capabilities?.review || p.scopeCapabilities?.review || queue.length > 0;
+    const queueSec = $('review-queue-section');
+    queueSec.hidden = !canSeeQueue;
+    const queueHost = $('review-queue-list');
+    queueHost.replaceChildren();
+    if (canSeeQueue) {
+      if (!queue.length) {
+        add(queueHost, 'p', 'No hay envíos de otros responsables pendientes de revisión.').className = 'muted';
+      } else {
+        for (const item of queue) {
+          const card = add(queueHost, 'article');
+          card.className = 'review-item';
+          const head = add(card, 'div');
+          head.className = 'task-head';
+          const left = add(head, 'div');
+          add(left, 'h4', item.sectionTitle);
+          add(left, 'p', item.pathLabel).className = 'muted';
+          const badgeGroup = add(head, 'span');
+          badgeGroup.className = 'inline-badge-group';
+          const badge = add(badgeGroup, 'span', STATUS_LABELS[item.status] || 'En revisión');
+          badge.className = 'status-badge status-en_revision';
+          badgeGroup.appendChild(createStatusHelpButton(item.status || 'en_revision'));
+
+          const info = [];
+          if (item.submittedByName) info.push('Enviado por: ' + item.submittedByName);
+          if (item.submittedAt) info.push('Fecha: ' + item.submittedAt.slice(0, 10));
+          info.push('Evidencias: ' + (item.evidenceCount || 0));
+          add(card, 'p', info.join(' · ')).className = 'meta-note';
+
+          if (item.content) {
+            const preview = add(card, 'p', item.content);
+            preview.className = 'notice';
+          }
+          appendCommentsBlock(card, item.comments);
+
+          const obsLabel = add(card, 'label', 'Observación de revisión');
+          const obsInput = add(obsLabel, 'textarea');
+          obsInput.rows = 2;
+          obsInput.maxLength = 2000;
+          obsInput.placeholder = 'Escriba una observación (obligatoria al devolver para ajustes)';
+          const draftKey = reviewDraftKey('queue', item);
+          obsInput.value = reviewDrafts.get(draftKey) || '';
+          obsInput.addEventListener('input', () => rememberReviewDraft(draftKey, obsInput.value));
+
+          const bar = add(card, 'div');
+          bar.className = 'toolbar';
+          const approveBtn = add(bar, 'button', 'Aprobar');
+          approveBtn.type = 'button';
+          approveBtn.className = 'accent btn-approve-review';
+          const returnBtn = add(bar, 'button', 'Devolver con ajustes');
+          returnBtn.type = 'button';
+          returnBtn.className = 'secondary btn-return-review';
+
+          bindReviewDecisionControls(card, item, [approveBtn, returnBtn]);
+          approveBtn.addEventListener('click', () => handleReviewDecision(item, 'aprobado', obsInput.value, draftKey, approveBtn));
+          returnBtn.addEventListener('click', () => handleReviewDecision(item, 'requiere_ajustes', obsInput.value, draftKey, returnBtn));
+        }
+      }
+    }
+  }
+
   function currentEditorReviewItem() {
     if (currentFlow?.source !== 'live') return null;
     return (wsData?.reviewQueue || []).find(q => q.reportId === currentReportId &&
@@ -2354,7 +2501,7 @@
       canRetry: stillCurrent,
       onSuccess: () => {
         if (reviewDrafts.get(draftKey) === observation) reviewDrafts.delete(draftKey);
-        return refreshAll('Decisión registrada: ' + (STATUS_LABELS[nextStatus] || nextStatus) + '.');
+        return refreshReportAfterWrite(item.reportId, 'Decisión registrada: ' + (STATUS_LABELS[nextStatus] || nextStatus) + '.');
       },
       successMessage: 'Decisión registrada: ' + (STATUS_LABELS[nextStatus] || nextStatus) + '.',
     });
@@ -2632,7 +2779,8 @@
       execute: (operationId, reason) => rpc('siac43ReportArchive', { operationId, reportId: report.id, action, reason }),
       onSuccess: async () => {
         if (archiving && currentReportId === report.id) clearReportView();
-        await refreshAll();
+        await refreshReportList();
+        if (reportBundleSupported) await refreshReportAfterWrite(report.id);
         $('open-report').focus();
       },
       successMessage: archiving ? 'Informe archivado.' : 'Informe restaurado.',
@@ -2985,7 +3133,7 @@
       onError: err => programFormError(formatError(err)),
       onSuccess: async () => {
         closeProgramRequest(false);
-        await refreshAll();
+        await refreshReportList('programs');
         const fallback = adminSubtab === 'programs' && !$('btn-program-request-new').hidden ? $('btn-program-request-new') : $('admin-subtab-' + adminSubtab);
         fallback.focus();
       },
@@ -3066,7 +3214,7 @@
         const unchanged = formUnchanged();
         if (unchanged) form.elements.title.value = '';
         const acknowledgedForm = reportFormSnapshot();
-        const generation = await refreshAll();
+        const generation = await refreshReportList();
         if (!unchanged || !stillHere() || reportFormSnapshot() !== acknowledgedForm) return;
         if (!(await openReportTarget(created.id, '', true, generation)) && reportNavigationGen === origin) {
           throw reportReadError('informe recién creado', { code: 'NOT_FOUND' });
@@ -3111,7 +3259,8 @@
         flowReq.editionId = requestedEdition;
         flowReq.source = 'frozen';
       }
-      const flow = await rpc('workflowGet', flowReq, 25000);
+      const bundled = reportBundleSupported ? await rpc('reportBundle', flowReq, 25000) : null;
+      const flow = bundled ? bundled.flow : await rpc('workflowGet', flowReq, 25000);
       if (!readIsCurrent()) return false;
       if (flowReq.editionId && (flow.source !== 'frozen' || flow.editionId !== flowReq.editionId)) {
         throw { code: 'CONFLICT', message: 'No se pudo comprobar la edición fija seleccionada.' };
@@ -3122,7 +3271,7 @@
         readKey.source = flow.source;
       }
       readScope = 'el contenido del informe';
-      const report = flow.source === 'frozen'
+      const report = bundled ? bundled.report : flow.source === 'frozen'
         ? await rpc('workflowReadEdition', { reportId, editionId: flow.editionId }, 25000)
         : await rpc('getReport', readKey, 25000);
       if (!readIsCurrent()) return false;
@@ -3133,7 +3282,8 @@
         throw { code: 'CONFLICT', message: 'El contenido no corresponde a la edición fija seleccionada.' };
       }
       readScope = 'las evidencias del informe';
-      const evData = flow.active ? await rpc('evidenceList', readKey, 25000) : { items: [] };
+      const evidence = bundled ? bundled.evidence :
+        flow.active ? (await rpc('evidenceList', readKey, 25000))?.items : [];
       if (!readIsCurrent()) return false;
       if (options.silent && options.keepSection && !changingReport && isDirty()) return false;
       if (deferView) {
@@ -3145,7 +3295,7 @@
       }
       currentFlow = flow;
       currentReport = report;
-      currentEvidence = (evData && evData.items) || [];
+      currentEvidence = evidence || [];
       const editionKey = reportEditionKey(reportId, flow.editionId);
       if (flow.source === 'live' && report.source === 'live' && report.editionId === flow.editionId &&
           gen > reportWriteRechecks.get(editionKey)) reportWriteRechecks.delete(editionKey);
@@ -3293,15 +3443,26 @@
         }
       } else add(fixedHistory, 'p', 'No hay decisiones disponibles para esta edición.').className = 'muted';
     }
-    const showWf = flow.source === 'frozen' || flow.canActivate || (flow.editions && flow.editions.length > 0) || (flow.transitions && flow.transitions.length > 0);
-    wfSpace.hidden = !showWf;
-    if (showWf) {
-      $('workflow-activate').hidden = !(flow.canActivate && flow.reviewerCandidates && flow.reviewerCandidates.length);
-      if (!$('workflow-activate').hidden) {
-        const revSel = $('workflow-reviewer');
-        revSel.replaceChildren();
-        for (const cand of flow.reviewerCandidates) revSel.appendChild(option(cand.id, actorLabel(cand.fullName, cand.email)));
-      }
+    const showActivation = Boolean(flow.canConfigureReviewer || flow.canActivate);
+    const showDetails = flow.source === 'frozen' || flow.editions?.length > 0 || flow.transitions?.length > 0;
+    wfSpace.hidden = !showActivation && !showDetails;
+    $('workflow-panel').hidden = !showDetails;
+    $('workflow-activate').hidden = !showActivation;
+    if (showActivation) {
+      const revSel = $('workflow-reviewer');
+      const previousReviewer = revSel.value;
+      const candidates = flow.reviewerCandidates || [];
+      revSel.replaceChildren(...candidates.map(cand => option(cand.id, actorLabel(cand.fullName, cand.email))));
+      if (candidates.some(cand => cand.id === previousReviewer)) revSel.value = previousReviewer;
+      if (!candidates.length) revSel.appendChild(option('', 'Sin revisores disponibles'));
+      const canActivate = Boolean(flow.canActivate && candidates.length);
+      revSel.disabled = !canActivate;
+      $('workflow-activate-submit').disabled = !canActivate;
+      const reviewerNote = $('workflow-reviewer-note');
+      reviewerNote.hidden = canActivate;
+      reviewerNote.textContent = canActivate ? '' : 'Para activar el informe se necesita un revisor habilitado y otra persona que pueda aprobarlo. El revisor no puede tener secciones asignadas en este informe.';
+    }
+    if (showDetails) {
       $('workflow-active').hidden = !flow.active;
       if (flow.active) {
         $('workflow-summary').textContent = 'Edición: ' + (flow.source === 'frozen' ? 'Envío fijo' : 'Trabajo activo' +
@@ -3499,8 +3660,7 @@
     updateDirtyBanner();
 
     const p = (wsData && wsData.profile) || {};
-    const roles = p.roles || [];
-    const canReviewRole = p.isAdmin || roles.includes('reviewer') || roles.includes('approver') || roles.includes('coordination');
+    const canReviewRole = p.capabilities?.review || p.scopeCapabilities?.review;
     const reviewItem = currentEditorReviewItem();
     const showEditorReview = Boolean(flow.active && isLive && effStatus === 'en_revision' && canReviewRole && reviewItem);
     $('editor-review-box').hidden = !showEditorReview;
@@ -3572,9 +3732,22 @@
             receipt.sectionId === command.sectionId
             ? makeEditorBase(receipt.revision, receipt.sectionRevision, text)
             : null;
+          if (reportBundleSupported && editorBase &&
+              receipt.revision === command.expectedRevision + 1 &&
+              receipt.sectionRevision === command.revision + 1) {
+            currentFlow.revision = receipt.revision;
+            sec.revision = receipt.sectionRevision;
+            sec.content = text;
+          }
           updateDirtyBanner();
         }
-        await refreshAll('Contenido guardado correctamente.');
+        if (!reportBundleSupported) {
+          await refreshAll('Contenido guardado correctamente.');
+          return;
+        }
+        if (sameContext && activeTab === 'reports') {
+          await loadReport(command.reportId, currentEditionId, { keepSection: true, silent: true, throwOnError: true });
+        }
       },
       successMessage: 'Contenido guardado correctamente.',
     });
@@ -3681,7 +3854,7 @@
       onSuccess: async () => {
         confirmedReviewSends.add(scopeKey);
         if (liveSectionReviewKey() === scopeKey) selectSection(command.sectionId, true);
-        await refreshAll();
+        await refreshReportAfterWrite(command.reportId);
       },
       successMessage: 'Sección enviada a revisión.',
     });
@@ -3729,7 +3902,7 @@
         assignees: checked,
         dueDate: checked.length ? due : null,
       }),
-      onSuccess: () => refreshAll('Asignación actualizada.'),
+      onSuccess: result => refreshReportAfterWrite(result?.reportId, 'Asignación actualizada.'),
       successMessage: 'Asignación actualizada.',
     });
   });
@@ -3752,7 +3925,7 @@
         reviewerId: $('workflow-reviewer').value,
         operationId: opId,
       }),
-      onSuccess: () => refreshAll('Seguimiento activado.'),
+      onSuccess: result => refreshReportAfterWrite(result?.reportId, 'Seguimiento activado.'),
       successMessage: 'Seguimiento activado.',
     });
   });
@@ -3797,7 +3970,7 @@
         if (observation) payload.observation = observation;
         return rpc('workflowTransition', payload);
       },
-      onSuccess: () => refreshAll('Transición registrada.'),
+      onSuccess: result => refreshReportAfterWrite(result?.reportId, 'Transición registrada.'),
       successMessage: 'Transición registrada.',
     });
   });
@@ -3870,7 +4043,7 @@
           mode: modeSel.value,
           aspectEntries: [{ aspectId: aspSel.value, content: textArea.value.trim(), references: [] }],
         }),
-        onSuccess: () => refreshAll('Contenido de matriz incorporado.'),
+        onSuccess: result => refreshReportAfterWrite(result?.reportId, 'Contenido de matriz incorporado.'),
         successMessage: 'Contenido de matriz incorporado.',
       });
     });
@@ -3942,7 +4115,7 @@
               references: references.map(() => null),
             },
           }),
-          onSuccess: () => refreshAll('Referencias guardadas.'),
+          onSuccess: result => refreshReportAfterWrite(result?.reportId, 'Referencias guardadas.'),
           successMessage: 'Referencias guardadas.',
         });
       });
@@ -3971,8 +4144,7 @@
     const myKey = profile.journalActorKey;
     const myId = profile.principalId;
     const stInfo = statusInfoForSection(sec.id);
-    const roles = profile.roles || [];
-    const canCoord = Boolean(flow.canAssign || roles.includes('coordination'));
+    const canCoord = Boolean(flow.canAssign || profile.scopeCapabilities?.coordinate);
     return Boolean(
       sec.assignedToMe ||
       (stInfo && stInfo.assignedToMe) ||
@@ -4067,7 +4239,7 @@
                   operationId: opId,
                   base64,
                 }),
-                onSuccess: () => refreshAll('Contenido Word incorporado.'),
+                onSuccess: result => refreshReportAfterWrite(result?.reportId, 'Contenido Word incorporado.'),
                 successMessage: 'Contenido Word incorporado.',
               });
             });
@@ -4147,7 +4319,7 @@
               loadingText: 'Insertando…',
               pendingMessage: 'Insertando gráfica…',
               execute: opId => rpc('siac42ChartInsert', { ...chartPayloadBase, operationId: opId }),
-              onSuccess: () => refreshAll('Gráfica insertada en la sección.'),
+              onSuccess: result => refreshReportAfterWrite(result?.reportId, 'Gráfica insertada en la sección.'),
               successMessage: 'Gráfica insertada en la sección.',
             });
           });
@@ -4225,7 +4397,7 @@
                   newDueDate: newDate.value,
                   justification: why.value,
                 }),
-                onSuccess: () => refreshAll('Solicitud de ampliación enviada.'),
+                onSuccess: result => refreshReportAfterWrite(result?.reportId, 'Solicitud de ampliación enviada.'),
                 successMessage: 'Solicitud de ampliación enviada.',
               });
             });
@@ -4264,7 +4436,7 @@
         onSuccess: async res => {
           if (res && res.committed === true) {
             pendingEvidenceTuple = null;
-            await refreshAll('Carga de evidencia confirmada.');
+            await refreshReportAfterWrite(tuple.reportId, 'Carga de evidencia confirmada.');
           } else {
             setStatus('La carga aún no figura confirmada en el servidor.', true);
           }
@@ -4349,7 +4521,7 @@
             url: urlInput.value,
             sectionIds: [sec.id],
           }),
-          onSuccess: () => refreshAll('Evidencia registrada.'),
+          onSuccess: result => refreshReportAfterWrite(result?.reportId, 'Evidencia registrada.'),
           successMessage: 'Evidencia registrada.',
         });
       });
@@ -4397,9 +4569,9 @@
             };
             return rpc('evidenceUpload', { command: cmd, fileName: file.name, mimeType: file.type, base64 });
           },
-          onSuccess: async () => {
+          onSuccess: async result => {
             pendingEvidenceTuple = null;
-            await refreshAll('Archivo de evidencia guardado.');
+            await refreshReportAfterWrite(result?.reportId, 'Archivo de evidencia guardado.');
           },
           onError: err => {
             if (err && (err.code === 'INVALID_INPUT' || err.code === 'UNSUPPORTED_MEDIA_TYPE')) {
@@ -4555,7 +4727,7 @@
 
   function renderMatrixAssignForm() {
     const p = (wsData && wsData.profile) || {};
-    const canAssign = p.isAdmin || (p.roles || []).includes('coordination');
+    const canAssign = p.capabilities?.assign || p.scopeCapabilities?.coordinate;
     const panel = $('matrix-assign-panel');
     panel.hidden = !canAssign;
     if (!canAssign) return;
@@ -4581,14 +4753,28 @@
     }
 
     const repSel = $('matrix-assign-report');
+    const secSel = $('matrix-assign-section');
+    const sectionField = $('matrix-assign-section-field');
     const submit = $('matrix-assign-form').querySelector('button[type="submit"]');
     const note = $('matrix-assign-report-note');
     const updateAvailability = () => {
       const report = programsSummary.find(r => r.reportId === repSel.value && r.programId === progSel.value && r.canManageAssignments);
+      const manualSection = Boolean(report && report.macrostructureId !== 'alta-2025');
+      const previousSection = secSel.dataset.reportId === repSel.value ? secSel.value : '';
+      secSel.dataset.reportId = repSel.value;
+      sectionField.hidden = !manualSection;
+      secSel.disabled = !manualSection;
+      secSel.required = manualSection;
+      secSel.replaceChildren(option('', 'Seleccione una sección'));
+      if (manualSection) {
+        const sections = planningReports.reports.find(item => item.id === report.reportId)?.sections || [];
+        for (const section of sections) secSel.appendChild(option(section.id, section.title));
+        if (sections.some(section => section.id === previousSection)) secSel.value = previousSection;
+      }
       const message = !report ? 'El programa seleccionado no tiene informes disponibles.'
-        : report.macrostructureId !== 'alta-2025' ? 'Los factores de esta matriz se asignan a informes de alta calidad.'
         : !report.editionId ? 'Active el flujo del informe en Informes para asignar responsabilidades.'
         : !report.canAssign ? 'La edición de este informe no admite asignaciones.'
+        : manualSection && secSel.options.length === 1 ? 'No se encontraron secciones para este informe.'
         : '';
       submit.disabled = Boolean(message);
       note.textContent = message;
@@ -4601,7 +4787,7 @@
       for (const m of matching) repSel.appendChild(option(m.reportId, m.reportTitle));
       if (matching.some(r => r.reportId === previous)) repSel.value = previous;
       else {
-        const first = matching.find(r => r.canAssign && r.macrostructureId === 'alta-2025');
+        const first = matching.find(r => r.canAssign && r.macrostructureId === 'alta-2025') || matching.find(r => r.canAssign);
         if (first) repSel.value = first.reportId;
       }
       if (!matching.length) repSel.appendChild(option('', 'Sin informes disponibles'));
@@ -4694,13 +4880,13 @@
 
     const programsSummary = (wsData && wsData.summary && wsData.summary.programs) || [];
     const progItem = programsSummary.find(item => item.reportId === reportId && item.programId === programId &&
-      item.canAssign && item.macrostructureId === 'alta-2025');
+      item.canAssign);
     const altaMap = (wsData && wsData.catalog && wsData.catalog.alta2025Map && wsData.catalog.alta2025Map.mappings) || [];
     const mapping = altaMap.find(m => m.factorCode === factorCode);
-    const sectionId = mapping && mapping.primaryNodeId;
+    const sectionId = progItem?.macrostructureId === 'alta-2025' ? mapping?.primaryNodeId : form.elements.sectionId.value;
 
     if (!progItem || !progItem.editionId || !sectionId || !leaderId || !dueDate) {
-      setStatus('Complete programa, informe, factor, líder responsable y fecha límite.', true);
+      setStatus('Complete el informe, el factor, la sección cuando corresponda, el líder y la fecha límite.', true);
       return;
     }
 
@@ -4709,6 +4895,7 @@
     const leaderName = (leaderObj && (leaderObj.fullName || leaderObj.email)) || 'Responsable';
     const programName = progItem.programName || programNameById(programId);
     const btn = form.querySelector('button[type="submit"]');
+    let expectedRevision;
 
     runAction({
       key: 'matrix-assign:' + reportId + ':' + sectionId,
@@ -4716,19 +4903,29 @@
       loadingText: 'Asignando…',
       pendingMessage: 'Asignando factor y aspectos…',
       execute: async opId => {
+        if (expectedRevision === undefined) {
+          const flow = await rpc('workflowGet', { reportId });
+          if (!flow.canAssign || flow.source !== 'live' || flow.editionId !== progItem.editionId) {
+            throw { code: 'INVALID_STATE', message: 'La edición cambió o ya no permite asignaciones.' };
+          }
+          if ([leaderId, ...supportIds].includes(flow.reviewer?.id)) {
+            throw { code: 'CONFLICT', message: 'El revisor designado no puede ser líder ni apoyo de esta asignación.' };
+          }
+          expectedRevision = flow.revision;
+        }
         if (wsData.profile && wsData.profile.isAdmin) {
           for (const targetId of [leaderId, ...supportIds]) {
             const targetUser = adminUsers.find(u => u.id === targetId);
             if (!targetUser) continue;
             const currentGrants = targetUser.status === 'pending' ? (targetUser.intendedGrants || []) : (targetUser.grants || []);
             const hasScope = currentGrants.some(g =>
-              g.role === 'owner_admin' || g.role === 'superadministrador' ||
+              g.role === 'superadministrador' ||
               (g.role === 'autor' && (!g.programId || (g.programId === programId && (!g.reportId || g.reportId === reportId) && (!g.sectionId || g.sectionId === sectionId)))) ||
-              (g.role === 'coordination' && g.programId === programId && (!g.reportId || g.reportId === reportId)) ||
-              (g.role === 'author' && g.programId === programId && g.reportId === reportId && g.sectionId === sectionId)
+              (g.role === 'gestor_planeacion' && g.capabilities?.includes('coordinate') &&
+                g.programId === programId && (!g.reportId || g.reportId === reportId))
             );
             if (!hasScope) {
-              const nextGrants = [...currentGrants, { role: 'author', programId, reportId, sectionId }];
+              const nextGrants = [...currentGrants, { role: 'autor', programId, reportId, sectionId, capabilities: ['assigned'] }];
               const updRes = await rpc('siac43UserUpdate', {
                 requestId: uuid(),
                 principalId: targetId,
@@ -4744,7 +4941,7 @@
           programId,
           reportId,
           editionId: progItem.editionId,
-          expectedRevision: progItem.workflowRevision,
+          expectedRevision,
           operationId: opId,
           assignments: [{
             sectionId,
@@ -4757,7 +4954,7 @@
           }],
         });
       },
-      onSuccess: () => refreshAll('Asignación registrada en matriz e informe.'),
+      onSuccess: result => refreshReportAfterWrite(result?.reportId, 'Asignación registrada en matriz e informe.'),
       successMessage: 'Asignación registrada en matriz e informe.',
       toastMessage: 'Actividad asignada: ' + leaderName + ' · ' + programName + ' · Fecha límite: ' + dueDate +
         ' · Prioridad ' + (PRIORITY_LABELS[priority] || priority),
@@ -4766,49 +4963,47 @@
 
   /* ========================= TAB 4: ADMINISTRACIÓN -> USUARIOS ========================= */
   function canManageAdminRole() {
-    return Boolean(adminUsersMeta.isOwnerAdmin || adminUsersMeta.ownerAdminId === null);
+    return wsData?.profile?.capabilities?.users === true;
   }
 
-  function createGrantRow(initialGrant, onRemove, lockRoleOptions) {
-    const grant = initialGrant || { role: 'author' };
+  function createGrantRow(grant = {}, locked = false) {
     const box = el('div');
     box.className = 'grant-row';
 
     const allowAdminChoice = canManageAdminRole();
-    const roleSel = add(add(box, 'label', 'Rol'), 'select');
+    const allowSuperadminChoice = adminUsersMeta.isOwnerAdmin;
+    const isProtectedSuperadmin = grant.role === 'superadministrador' && !allowSuperadminChoice;
+    const scopedPermission = Boolean(grant.programId && grant.capabilities?.length);
+    const tax = (wsData && wsData.catalog) || {};
+    const program = grant.programId && (tax.programs || []).find(p => p.id === grant.programId);
+    const report = grant.reportId && (planningReports.reports || []).find(r => r.id === grant.reportId && r.programId === grant.programId);
+    const scopeUnavailable = Boolean((grant.programId && !program) || (grant.reportId && !report) ||
+      (grant.sectionId && !report?.sections?.some(section => section.id === grant.sectionId)));
+    const readOnlyGrant = locked || scopedPermission || isProtectedSuperadmin || scopeUnavailable ||
+      (grant.role === 'gestor_planeacion' && !allowAdminChoice);
+    const roleSel = add(add(box, 'label', 'Perfil'), 'select');
     roleSel.className = 'grant-role';
-    const roleKeys = (grant.role === 'owner_admin' || grant.role === 'superadministrador')
-      ? [grant.role]
-      : ['consultor', 'autor', 'gestor_planeacion', 'author', 'coordination', 'reviewer', 'approver', 'reader', 'admin'];
-    for (const rKey of roleKeys) {
-      const opt = option(rKey, ROLE_LABELS[rKey]);
-      if ((rKey === 'admin' || rKey === 'gestor_planeacion') && !allowAdminChoice && grant.role !== rKey) {
-        opt.disabled = true;
-      }
+    roleSel.appendChild(option('', 'Seleccione un perfil'));
+    for (const [role, label] of Object.entries(ROLE_LABELS)) {
+      const opt = option(role, label);
+      opt.disabled = (role === 'superadministrador' && !allowSuperadminChoice) || (role === 'gestor_planeacion' && !allowAdminChoice);
       roleSel.appendChild(opt);
     }
-    roleSel.value = grant.role || 'author';
-    if (grant.role === 'owner_admin' || grant.role === 'superadministrador' || lockRoleOptions) {
-      roleSel.disabled = true;
-    }
+    roleSel.value = grant.role || '';
+    roleSel.disabled = readOnlyGrant;
+    roleSel.required = !readOnlyGrant;
 
-    const capWrap = add(box, 'div');
-    capWrap.className = 'toolbar';
-    const capAssignLabel = add(capWrap, 'label');
-    capAssignLabel.className = 'inline-check';
-    const capAssignChk = add(capAssignLabel, 'input');
-    capAssignChk.type = 'checkbox';
-    capAssignChk.className = 'grant-cap-assign';
-    add(capAssignLabel, 'span', 'Asignar secciones y plazos');
-    const capReviewLabel = add(capWrap, 'label');
-    capReviewLabel.className = 'inline-check';
-    const capReviewChk = add(capReviewLabel, 'input');
-    capReviewChk.type = 'checkbox';
-    capReviewChk.className = 'grant-cap-review';
-    add(capReviewLabel, 'span', 'Revisar y aprobar envíos');
-    const initCaps = Array.isArray(grant.capabilities) ? grant.capabilities : ['assign', 'review'];
-    capAssignChk.checked = initCaps.includes('assign');
-    capReviewChk.checked = initCaps.includes('review');
+    if (!locked && !isProtectedSuperadmin && !(grant.role === 'gestor_planeacion' && !grant.programId && !allowAdminChoice)) {
+      const removeButton = add(box, 'button', 'Quitar perfil');
+      removeButton.type = 'button';
+      removeButton.className = 'secondary';
+      removeButton.addEventListener('click', () => box.remove());
+    }
+    if (readOnlyGrant) {
+      add(box, 'p', formatGrantReadable(grant)).className = 'meta-note muted';
+      box._readGrant = () => grant;
+      return box;
+    }
 
     const scopeWrap = add(box, 'div');
     scopeWrap.className = 'form-grid';
@@ -4824,7 +5019,6 @@
     const secSel = add(add(scopeWrap, 'label', 'Factor / Sección'), 'select');
     secSel.className = 'grant-section';
 
-    const tax = (wsData && wsData.catalog) || { levels: [], faculties: [], programs: [] };
     lvlSel.appendChild(option('', 'Todos los niveles'));
     for (const l of (tax.levels || [])) lvlSel.appendChild(option(l.id, l.name));
 
@@ -4842,7 +5036,7 @@
 
     const fillReports = preferred => {
       const pid = progSel.value;
-      const reps = (planningReports.reports || []).filter(r => !pid || r.programId === pid);
+      const reps = (planningReports.reports || []).filter(r => r.programId === pid);
       repSel.replaceChildren(option('', reps.length ? 'Seleccione un informe' : 'Sin informes en el programa'));
       for (const r of reps) repSel.appendChild(option(r.id, r.title));
       if (preferred && reps.some(r => r.id === preferred)) repSel.value = preferred;
@@ -4859,11 +5053,7 @@
 
     const syncVisibility = () => {
       const role = roleSel.value;
-      const isGlobal = role === 'admin' || role === 'owner_admin' || role === 'superadministrador' || role === 'gestor_planeacion';
-      scopeWrap.hidden = isGlobal;
-      capWrap.hidden = role !== 'gestor_planeacion';
-      repSel.parentElement.hidden = role === 'coordination';
-      secSel.parentElement.hidden = role !== 'author' && role !== 'reader' && role !== 'consultor' && role !== 'autor';
+      scopeWrap.hidden = !['consultor', 'autor'].includes(role);
     };
 
     lvlSel.addEventListener('change', () => { fillPrograms(''); fillReports(''); fillSections(''); });
@@ -4872,150 +5062,40 @@
     repSel.addEventListener('change', () => { fillSections(''); });
     roleSel.addEventListener('change', syncVisibility);
 
-    if (grant.programId) {
-      const progMeta = (tax.programs || []).find(p => p.id === grant.programId);
-      if (progMeta) {
-        lvlSel.value = progMeta.levelId;
-        facSel.value = progMeta.facultyId;
-      }
+    if (program) {
+      lvlSel.value = program.levelId || '';
+      facSel.value = program.facultyId || '';
     }
     fillPrograms(grant.programId || '');
     fillReports(grant.reportId || '');
     fillSections(grant.sectionId || '');
     syncVisibility();
 
-    if (grant.role !== 'owner_admin' && grant.role !== 'superadministrador') {
-      const rmBtn = add(box, 'button', 'Quitar ámbito');
-      rmBtn.type = 'button';
-      rmBtn.className = 'secondary';
-      rmBtn.addEventListener('click', () => {
-        box.remove();
-        if (onRemove) onRemove();
-      });
-    }
-
     box._readGrant = () => {
       const role = roleSel.value;
-      if (role === 'admin' || role === 'owner_admin' || role === 'superadministrador') return { role };
-      if (role === 'gestor_planeacion') {
-        const caps = ['reports', 'model', 'users', 'programs'];
-        if (capAssignChk.checked) caps.push('assign');
-        if (capReviewChk.checked) caps.push('review');
-        if (capAssignChk.checked && capReviewChk.checked) return { role: 'gestor_planeacion' };
-        return { role: 'gestor_planeacion', capabilities: caps.sort() };
+      if (!role) return null;
+      if (role === 'gestor_planeacion' || role === 'superadministrador') return { role };
+      if (role === 'consultor' && !progSel.value) {
+        throw { code: 'INVALID_INPUT', message: 'Seleccione un programa para el perfil Consultor.' };
       }
-      if (role === 'autor' && !progSel.value) return { role: 'autor' };
-      const g = { role };
-      if (progSel.value) g.programId = progSel.value;
-      if (role !== 'coordination' && repSel.value) g.reportId = repSel.value;
-      if ((role === 'author' || role === 'reader' || role === 'consultor' || role === 'autor') && secSel.value) g.sectionId = secSel.value;
-      return g;
+      return {
+        role,
+        ...(progSel.value ? { programId: progSel.value } : {}),
+        ...(repSel.value ? { reportId: repSel.value } : {}),
+        ...(secSel.value ? { sectionId: secSel.value } : {}),
+      };
     };
 
     return box;
   }
 
-  function renderProfilesHost(host, currentGrants, locked) {
-    if (!host) return;
-    host.replaceChildren();
-    const list = Array.isArray(currentGrants) ? currentGrants : [];
-    const allowAdmin = canManageAdminRole();
-    const hasAutor = list.some(g => g.role === 'autor' && !g.programId);
-    const gestorGrant = list.find(g => g.role === 'gestor_planeacion');
-
-    const mkCheck = (cls, labelText, checked, disabled) => {
-      const lbl = add(host, 'label');
-      lbl.className = 'inline-check';
-      lbl.style.display = 'flex';
-      const inp = add(lbl, 'input');
-      inp.type = 'checkbox';
-      inp.className = cls;
-      inp.checked = Boolean(checked);
-      inp.disabled = Boolean(disabled);
-      add(lbl, 'span', labelText);
-      return inp;
-    };
-
-    mkCheck('profile-chk-autor', 'Autor (leer informes institucionales y editar secciones asignadas)', hasAutor, locked);
-    const gestorChk = mkCheck(
-      'profile-chk-gestor',
-      'Gestor de Planeación (informes, modelo, usuarios operativos, asignación y revisión)',
-      Boolean(gestorGrant),
-      locked || (!allowAdmin && !gestorGrant)
-    );
-    const subWrap = add(host, 'div');
-    subWrap.className = 'toolbar';
-    subWrap.style.marginLeft = '1.5rem';
-    const gCaps = gestorGrant && Array.isArray(gestorGrant.capabilities) ? gestorGrant.capabilities : ['assign', 'review'];
-    const assignChk = (() => {
-      const lbl = add(subWrap, 'label');
-      lbl.className = 'inline-check';
-      const inp = add(lbl, 'input');
-      inp.type = 'checkbox';
-      inp.className = 'profile-chk-gestor-assign';
-      inp.checked = gCaps.includes('assign');
-      inp.disabled = gestorChk.disabled;
-      add(lbl, 'span', 'Capacidad de asignación');
-      return inp;
-    })();
-    const reviewChk = (() => {
-      const lbl = add(subWrap, 'label');
-      lbl.className = 'inline-check';
-      const inp = add(lbl, 'input');
-      inp.type = 'checkbox';
-      inp.className = 'profile-chk-gestor-review';
-      inp.checked = gCaps.includes('review');
-      inp.disabled = gestorChk.disabled;
-      add(lbl, 'span', 'Capacidad de revisión');
-      return inp;
-    })();
-    subWrap.hidden = !gestorChk.checked;
-    gestorChk.addEventListener('change', () => { subWrap.hidden = !gestorChk.checked; });
-
-    host._readProfiles = () => {
-      const out = [];
-      if (host.querySelector('.profile-chk-autor')?.checked) out.push({ role: 'autor' });
-      if (gestorChk.checked) {
-        if (assignChk.checked && reviewChk.checked) out.push({ role: 'gestor_planeacion' });
-        else {
-          const caps = ['reports', 'model', 'users', 'programs'];
-          if (assignChk.checked) caps.push('assign');
-          if (reviewChk.checked) caps.push('review');
-          out.push({ role: 'gestor_planeacion', capabilities: caps.sort() });
-        }
-      }
-      return out;
-    };
-  }
-
-  function readGrantsFromHost(host, profilesHost) {
-    const out = [];
-    const seen = new Set();
-    const pushUnique = g => {
-      const sig = JSON.stringify(g);
-      if (!seen.has(sig)) {
-        seen.add(sig);
-        out.push(g);
-      }
-    };
-    if (profilesHost && typeof profilesHost._readProfiles === 'function') {
-      for (const pg of profilesHost._readProfiles()) pushUnique(pg);
-    }
+  function readGrantsFromHost(host) {
+    const grants = new Map();
     for (const row of host.children) {
-      if (typeof row._readGrant === 'function') {
-        const g = row._readGrant();
-        if (g.role === 'author') {
-          if (!g.programId || !g.reportId || !g.sectionId) {
-            throw { code: 'INVALID_INPUT', message: 'Para el rol Responsable / Autor debe seleccionar programa, informe y sección.' };
-          }
-          pushUnique(g);
-        } else if (g.role === 'owner_admin' || g.role === 'superadministrador' || g.role === 'admin' ||
-            g.role === 'gestor_planeacion' || g.role === 'autor' || g.programId) {
-          pushUnique(g);
-        }
-      }
+      const grant = row._readGrant();
+      if (grant) grants.set(JSON.stringify(grant), grant);
     }
-    return out;
+    return [...grants.values()];
   }
 
   function renderAdminTab() {
@@ -5028,9 +5108,7 @@
       if (prev) sel.value = prev;
     }
 
-    renderProfilesHost($('invite-profiles-host'), [], false);
-    const inviteHost = $('invite-grants-host');
-    inviteHost.replaceChildren(createGrantRow({ role: 'author' }));
+    $('invite-grants-host').replaceChildren(createGrantRow());
 
     renderAdminUsersList();
     renderAdminGovernancePanel();
@@ -5038,11 +5116,44 @@
     renderAdminDeadlinesInbox();
   }
 
+  async function refreshAdminDirectory() {
+    const currentSession = session;
+    const directory = await rpc('siac43UsersList', {});
+    if (session !== currentSession) return;
+    adminUsers = directory.principals || [];
+    adminUsersMeta = {
+      isOwnerAdmin: Boolean(directory.isOwnerAdmin),
+      ownerAdminId: directory.ownerAdminId ?? null,
+      ownershipTransfer: directory.ownershipTransfer || null,
+    };
+    if (wsData) wsData.ownershipTransfer = adminUsersMeta.ownershipTransfer;
+    syncAssignableDirectory();
+    renderAdminUsersList();
+    renderAdminGovernancePanel();
+  }
+
+  function updateAdminDirectoryUser(receipt) {
+    const user = receipt?.user;
+    if (!user?.id || user.id !== receipt.principalId) return refreshAdminDirectory();
+    adminUsers = [...adminUsers.filter(previous => previous.id !== user.id), user];
+    syncAssignableDirectory();
+    renderAdminUsersList();
+    if (user.isOwnerAdmin) renderAdminGovernancePanel();
+  }
+
+  function syncAssignableDirectory() {
+    if (!Array.isArray(wsData?.assignableUsers)) return;
+    wsData.assignableUsers = adminUsers.filter(user => user.status !== 'revoked').map(user => ({
+      id: user.id, fullName: user.fullName || 'Usuario', areaId: user.areaId || '', status: user.status,
+    }));
+    matrixRenderPending = true;
+  }
+
   $('invite-add-grant').addEventListener('click', () => {
-    $('invite-grants-host').appendChild(createGrantRow({ role: 'consultor' }));
+    $('invite-grants-host').appendChild(createGrantRow());
   });
   $('edit-add-grant').addEventListener('click', () => {
-    $('edit-grants-host').appendChild(createGrantRow({ role: 'consultor' }));
+    $('edit-grants-host').appendChild(createGrantRow());
   });
 
   $('admin-invite-form').addEventListener('submit', ev => {
@@ -5050,7 +5161,7 @@
     const form = $('admin-invite-form');
     let grants;
     try {
-      grants = readGrantsFromHost($('invite-grants-host'), $('invite-profiles-host'));
+      grants = readGrantsFromHost($('invite-grants-host'));
     } catch (err) {
       setStatus(formatError(err), true);
       return;
@@ -5068,11 +5179,10 @@
         areaId: form.elements.areaId.value,
         grants,
       }),
-      onSuccess: async () => {
+      onSuccess: receipt => {
         form.reset();
-        renderProfilesHost($('invite-profiles-host'), [], false);
-        $('invite-grants-host').replaceChildren(createGrantRow({ role: 'author' }));
-        await refreshAll('Usuario invitado correctamente. Puede ingresar con Google o código temporal.');
+        $('invite-grants-host').replaceChildren(createGrantRow());
+        return updateAdminDirectoryUser(receipt);
       },
       successMessage: 'Usuario invitado correctamente.',
     });
@@ -5087,6 +5197,9 @@
       if (!q) return true;
       return searchable((u.fullName || '') + ' ' + u.email + ' ' + (u.areaId || '')).includes(q);
     });
+    filtered.sort((a, b) =>
+      (a.fullName?.trim() || a.email).localeCompare(b.fullName?.trim() || b.email, 'es', { sensitivity: 'base' }) ||
+      a.email.localeCompare(b.email, 'es'));
 
     if (!filtered.length) {
       add(host, 'p', 'No se encontraron usuarios con ese criterio.').className = 'muted';
@@ -5113,11 +5226,11 @@
       const grantsText = grants.length ? grants.map(formatGrantReadable).join(' | ') : 'Sin permisos asignados';
       add(card, 'p', 'Permisos: ' + grantsText).className = 'meta-note';
       if (Array.isArray(u.cumulativeProfiles) && u.cumulativeProfiles.length) {
-        add(card, 'p', 'Perfiles: ' + u.cumulativeProfiles.map(r => ROLE_LABELS[r] || r).join(', ')).className = 'meta-note muted';
+        add(card, 'p', 'Perfiles: ' + u.cumulativeProfiles.map(r => ROLE_LABELS[r]).filter(Boolean).join(', ')).className = 'meta-note muted';
       }
 
       const targetIsOwner = Boolean(u.isOwnerAdmin || (adminUsersMeta.ownerAdminId && u.id === adminUsersMeta.ownerAdminId));
-      const targetIsAdmin = Boolean(u.isAdmin || grants.some(g => ['admin', 'owner_admin', 'superadministrador', 'gestor_planeacion'].includes(g.role)));
+      const targetIsAdmin = u.isAdmin;
 
       const bar = add(card, 'div');
       bar.className = 'toolbar';
@@ -5134,8 +5247,12 @@
         continue;
       }
 
+      if (!adminUsersMeta.isOwnerAdmin && u.cumulativeProfiles?.includes('superadministrador')) {
+        add(bar, 'span', 'Solo el titular puede gestionar este perfil.').className = 'muted';
+        continue;
+      }
       if (targetIsAdmin && !actorCanManageAdmins) {
-        add(bar, 'span', 'Solo el Propietario / Administrador principal puede gestionar administradores.').className = 'muted';
+        add(bar, 'span', 'Solo el Superadministrador puede gestionar perfiles de Gestor de Planeación.').className = 'muted';
         continue;
       }
 
@@ -5174,7 +5291,7 @@
       button: ev.currentTarget,
       loadingText: 'Actualizando…',
       pendingMessage: 'Actualizando directorio…',
-      execute: () => refreshAll('Directorio actualizado.'),
+      execute: refreshAdminDirectory,
       successMessage: 'Directorio actualizado.',
       silentToast: true,
     });
@@ -5192,13 +5309,7 @@
     grantsHost.replaceChildren();
     const currentGrants = u.status === 'pending' ? (u.intendedGrants || []) : (u.grants || []);
     const lockGrants = Boolean(u.isOwnerAdmin);
-    renderProfilesHost($('edit-profiles-host'), currentGrants, lockGrants);
-    const scopedOrLegacy = currentGrants.filter(g => !(g.role === 'autor' && !g.programId) && g.role !== 'gestor_planeacion');
-    if (scopedOrLegacy.length) {
-      for (const g of scopedOrLegacy) grantsHost.appendChild(createGrantRow(g, null, lockGrants));
-    } else if (!currentGrants.length) {
-      grantsHost.appendChild(createGrantRow({ role: 'consultor' }));
-    }
+    for (const grant of currentGrants) grantsHost.appendChild(createGrantRow(grant, lockGrants));
     $('edit-add-grant').hidden = lockGrants;
     form.elements.fullName.focus();
   }
@@ -5213,19 +5324,20 @@
     const principalId = form.elements.principalId.value;
     let grants;
     try {
-      grants = readGrantsFromHost($('edit-grants-host'), $('edit-profiles-host'));
+      grants = readGrantsFromHost($('edit-grants-host'));
     } catch (err) {
       setStatus(formatError(err), true);
       return;
     }
     const targetUser = adminUsers.find(u => u.id === principalId);
     const prevGrants = targetUser ? (targetUser.status === 'pending' ? (targetUser.intendedGrants || []) : (targetUser.grants || [])) : [];
-    const hadAdmin = prevGrants.some(g => g.role === 'admin' || g.role === 'gestor_planeacion');
-    const stillAdmin = grants.some(g => ['admin', 'owner_admin', 'superadministrador', 'gestor_planeacion'].includes(g.role));
+    const isGlobalManager = g => g.role === 'gestor_planeacion' && !g.programId;
+    const hadAdmin = prevGrants.some(isGlobalManager);
+    const stillAdmin = grants.some(g => isGlobalManager(g) || g.role === 'superadministrador');
     const confirmCfg = (hadAdmin && !stillAdmin)
       ? {
-        title: 'Retirar rol de Administrador institucional',
-        message: '¿Confirma retirar el rol de Administrador institucional a ' + ((targetUser && targetUser.email) || 'este usuario') + '?',
+        title: 'Retirar perfil de Gestor de Planeación',
+        message: '¿Confirma retirar el perfil de Gestor de Planeación a ' + ((targetUser && targetUser.email) || 'este usuario') + '?',
         impact: 'El usuario perderá acceso a la pestaña Administración.',
         confirmLabel: 'Retirar rol',
         danger: true,
@@ -5249,7 +5361,11 @@
       onSuccess: async res => {
         applyRotatedSession(res);
         $('admin-edit-panel').hidden = true;
-        await refreshAll('Datos del usuario actualizados.');
+        if (res.user?.id === wsData?.profile?.principalId) {
+          await refreshAll('Datos del usuario actualizados.');
+        } else {
+          await updateAdminDirectoryUser(res);
+        }
       },
       successMessage: 'Datos del usuario actualizados.',
     });
@@ -5278,7 +5394,7 @@
       pendingMessage: 'Actualizando estado de acceso…',
       confirm: confirmCfg,
       execute: opId => rpc('siac43UserToggle', { requestId: opId, principalId: userObj.id, action }),
-      onSuccess: () => refreshAll('Estado de usuario actualizado.'),
+      onSuccess: updateAdminDirectoryUser,
       successMessage: 'Estado de usuario actualizado.',
     });
   }
@@ -5288,11 +5404,12 @@
     const myId = wsData && wsData.profile && wsData.profile.principalId;
     const ownerObj = adminUsers.find(u => u.id === adminUsersMeta.ownerAdminId || u.isOwnerAdmin);
     $('governance-owner-summary').textContent = ownerObj
-      ? ('Propietario / Administrador principal actual: ' + (ownerObj.fullName || ownerObj.email) + ' (' + ownerObj.email + ')')
+      ? ('Superadministrador actual: ' + (ownerObj.fullName || ownerObj.email) + ' (' + ownerObj.email + ')')
       : 'Administración principal en configuración.';
 
     const pendingTransfer = adminUsersMeta.ownershipTransfer || (wsData && wsData.ownershipTransfer) || null;
     const isOwner = Boolean(adminUsersMeta.isOwnerAdmin);
+    $('admin-governance-panel').hidden = !isOwner;
 
     $('governance-non-owner-note').hidden = isOwner;
     $('owner-transfer-propose-form').hidden = !isOwner || Boolean(pendingTransfer);
@@ -5312,7 +5429,7 @@
     if (pendingTransfer) {
       pendingBox.hidden = false;
       const modeText = pendingTransfer.priorAdminMode === 'keep_admin'
-        ? 'El propietario saliente conservará el rol de Administrador institucional.'
+        ? 'El Superadministrador saliente conservará el perfil de Gestor de Planeación.'
         : 'El propietario saliente retirará sus privilegios de administración.';
       $('owner-transfer-pending-text').textContent =
         'Transferencia pendiente de ' + (pendingTransfer.fromName || pendingTransfer.fromEmail) +
@@ -5355,7 +5472,7 @@
         toPrincipalId,
         priorAdminMode,
       }),
-      onSuccess: () => refreshAll('Propuesta de transferencia enviada.'),
+      onSuccess: refreshAdminDirectory,
       successMessage: 'Propuesta de transferencia enviada a ' + targetLabel + '.',
     });
   });
@@ -5379,7 +5496,7 @@
       }),
       onSuccess: () => {
         $('transfer-cancel-reason').value = '';
-        return refreshAll('Propuesta de transferencia cancelada.');
+        return refreshAdminDirectory();
       },
       successMessage: 'Propuesta de transferencia cancelada.',
     });
@@ -5397,8 +5514,8 @@
       pendingMessage: 'Completando transferencia de administración principal…',
       confirm: {
         title: 'Aceptar administración principal de SIAC',
-        message: '¿Confirma asumir el rol de Propietario / Administrador principal funcional de SIAC?',
-        impact: 'Pasará a ser el único Propietario / Administrador principal de la plataforma.',
+        message: '¿Confirma asumir el perfil de Superadministrador de SIAC?',
+        impact: 'Pasará a ser el único Superadministrador de la plataforma.',
         confirmLabel: 'Aceptar administración',
       },
       execute: opId => rpc('siac43OwnerTransferAccept', {
@@ -5409,7 +5526,7 @@
         applyRotatedSession(res);
         return refreshAll('Asumió la administración principal de SIAC.');
       },
-      successMessage: 'Transferencia completada: ahora es Propietario / Administrador principal.',
+      successMessage: 'Transferencia completada: ahora es Superadministrador.',
     });
   });
 
@@ -5503,7 +5620,7 @@
                   confirmLabel: 'Aplicar importación',
                 },
                 execute: () => rpc('siac42UsersApply', { previewId: preview.previewId, reviewed: true }),
-                onSuccess: receipt => refreshAll('Importación aplicada: ' + receipt.created + ' nuevos, ' + receipt.updated + ' actualizados.'),
+                onSuccess: refreshAdminDirectory,
                 successMessage: receipt => 'Importación aplicada: ' + receipt.created + ' nuevos, ' + receipt.updated + ' actualizados.',
               });
             });
@@ -5558,7 +5675,7 @@
       const selected = tab.dataset.adminSubtab === name;
       tab.setAttribute('aria-selected', String(selected));
       tab.tabIndex = selected ? 0 : -1;
-      $(tab.getAttribute('aria-controls')).hidden = !selected;
+      $(tab.getAttribute('aria-controls')).hidden = !selected || !wsData?.profile?.isAdmin;
     }
   }
 
@@ -5746,7 +5863,7 @@
   function renderApprovers() {
     const host = $('approvers-candidates-host');
     host.replaceChildren();
-    const canSet = Boolean(adminUsersMeta.isOwnerAdmin && programGovernance?.canSetApprovers);
+    const canSet = Boolean(programGovernance?.canSetApprovers);
     $('approvers-config-form').hidden = !canSet;
     $('approvals-non-owner-note').hidden = canSet;
     const approvers = programGovernance?.approvers || [];
@@ -5766,14 +5883,14 @@
 
   $('approvers-config-form').addEventListener('submit', ev => {
     ev.preventDefault();
-    if (!adminUsersMeta.isOwnerAdmin || !programGovernance?.canSetApprovers) return;
+    if (!programGovernance?.canSetApprovers) return;
     const principalIds = readCheckedValues($('approvers-candidates-host'));
     runAction({
       key: 'program-approvers:' + principalIds.join(','),
       button: $('btn-save-approvers'),
       loadingText: 'Guardando…',
       execute: operationId => rpc('siac43ProgramApproversSet', { operationId, principalIds }),
-      onSuccess: () => refreshAll(),
+      onSuccess: () => refreshReportList('programs'),
       successMessage: 'Lista de aprobadores autorizados actualizada.',
     });
   });
@@ -5890,7 +6007,7 @@
       execute: (operationId, reason) => rpc('siac43ProgramRequestDecide',
         { operationId, requestId: req.requestId, decision, ...(reason ? { observation: reason } : {}) }),
       onSuccess: async () => {
-        await refreshAll();
+        await refreshReportList('programs');
         $('admin-subtab-approvals').focus();
       },
       retryable: false,
@@ -5950,19 +6067,31 @@
       execute: () => rpc('siac43UserAudit', {}),
       onSuccess: async dto => {
         adminAudit = dto?.items || [];
-        await refreshAll();
+        renderAdministrativeHistory();
       },
       successMessage: 'Historial actualizado.',
     });
   });
 
   /* ========================= ADMINISTRACIÓN: MODELO DE EVALUACIÓN ========================= */
+  async function refreshAdminModel(message) {
+    const workspace = wsData;
+    const fresh = await rpc('siac43ModelGet', {});
+    if (wsData !== workspace) return;
+    modelData = fresh;
+    if (workspace?.catalog && fresh?.matrix) {
+      workspace.catalog.matrix = fresh.matrix;
+      matrixRenderPending = true;
+    }
+    renderAdminModelPanel();
+    renderAdministrativeHistory();
+    if (message) setStatus(message, false);
+  }
+
   async function reloadModelOnConflict(err) {
     if (!err || err.code !== 'CONFLICT' || !session) return;
     try {
-      const fresh = await rpc('siac43ModelGet', {});
-      modelData = fresh || modelData;
-      renderAdminModelPanel();
+      await refreshAdminModel();
     } catch (_) {}
   }
 
@@ -6167,7 +6296,7 @@
             expectedModelRevision: modelData.revision,
             ...payloadBase,
           }),
-          onSuccess: () => refreshAll('Conciliación registrada correctamente.'),
+          onSuccess: () => refreshAdminModel('Conciliación registrada correctamente.'),
           onError: reloadModelOnConflict,
           successMessage: 'Conciliación registrada correctamente.',
         });
@@ -6381,7 +6510,7 @@
             parentId,
             orderedNodeIds: nextOrder,
           }),
-          onSuccess: () => refreshAll('Orden de aspectos actualizado.'),
+          onSuccess: () => refreshAdminModel('Orden de aspectos actualizado.'),
           onError: reloadModelOnConflict,
           successMessage: 'Orden de aspectos actualizado.',
         });
@@ -6410,7 +6539,7 @@
             parentId,
             orderedNodeIds: nextOrder,
           }),
-          onSuccess: () => refreshAll('Orden de aspectos actualizado.'),
+          onSuccess: () => refreshAdminModel('Orden de aspectos actualizado.'),
           onError: reloadModelOnConflict,
           successMessage: 'Orden de aspectos actualizado.',
         });
@@ -6442,7 +6571,7 @@
             nodeId: asp.id,
             active: nextActive,
           }),
-          onSuccess: () => refreshAll(nextActive ? 'Aspecto activado correctamente.' : 'Aspecto desactivado correctamente.'),
+          onSuccess: () => refreshAdminModel(nextActive ? 'Aspecto activado correctamente.' : 'Aspecto desactivado correctamente.'),
           onError: reloadModelOnConflict,
           successMessage: nextActive ? 'Aspecto activado correctamente.' : 'Aspecto desactivado correctamente.',
         });
@@ -6497,7 +6626,7 @@
       }),
       onSuccess: async () => {
         $('model-macro-edit-panel').hidden = true;
-        await refreshAll('Aspecto actualizado correctamente.');
+        await refreshAdminModel('Aspecto actualizado correctamente.');
       },
       onError: reloadModelOnConflict,
       successMessage: 'Aspecto actualizado correctamente.',
@@ -6535,7 +6664,7 @@
       }),
       onSuccess: async () => {
         form.reset();
-        await refreshAll('Nuevo aspecto agregado a la característica seleccionada.');
+        await refreshAdminModel('Nuevo aspecto agregado a la característica seleccionada.');
       },
       onError: reloadModelOnConflict,
       successMessage: 'Nuevo aspecto agregado a la característica seleccionada.',
@@ -6662,7 +6791,7 @@
             characteristicCode: charCode,
             orderedAspectCodes: nextOrder,
           }),
-          onSuccess: () => refreshAll('Orden de aspectos actualizado.'),
+          onSuccess: () => refreshAdminModel('Orden de aspectos actualizado.'),
           onError: reloadModelOnConflict,
           successMessage: 'Orden de aspectos actualizado.',
         });
@@ -6690,7 +6819,7 @@
             characteristicCode: charCode,
             orderedAspectCodes: nextOrder,
           }),
-          onSuccess: () => refreshAll('Orden de aspectos actualizado.'),
+          onSuccess: () => refreshAdminModel('Orden de aspectos actualizado.'),
           onError: reloadModelOnConflict,
           successMessage: 'Orden de aspectos actualizado.',
         });
@@ -6721,7 +6850,7 @@
             aspectCode: asp.code,
             active: nextActive,
           }),
-          onSuccess: () => refreshAll(nextActive ? 'Aspecto activado correctamente.' : 'Aspecto desactivado correctamente.'),
+          onSuccess: () => refreshAdminModel(nextActive ? 'Aspecto activado correctamente.' : 'Aspecto desactivado correctamente.'),
           onError: reloadModelOnConflict,
           successMessage: nextActive ? 'Aspecto activado correctamente.' : 'Aspecto desactivado correctamente.',
         });
@@ -6752,7 +6881,7 @@
                 mutationAction: 'matrixAspectDeleteCustom',
                 aspectCode: asp.code,
               }),
-              onSuccess: () => refreshAll('Aspecto personalizado eliminado.'),
+              onSuccess: () => refreshAdminModel('Aspecto personalizado eliminado.'),
               onError: reloadModelOnConflict,
               successMessage: 'Aspecto personalizado eliminado.',
             });
@@ -6807,7 +6936,7 @@
       }),
       onSuccess: async () => {
         $('model-matrix-edit-panel').hidden = true;
-        await refreshAll('Aspecto actualizado correctamente.');
+        await refreshAdminModel('Aspecto actualizado correctamente.');
       },
       onError: reloadModelOnConflict,
       successMessage: 'Aspecto actualizado correctamente.',
@@ -6845,7 +6974,7 @@
       }),
       onSuccess: async () => {
         form.reset();
-        await refreshAll('Nuevo aspecto agregado a la característica seleccionada.');
+        await refreshAdminModel('Nuevo aspecto agregado a la característica seleccionada.');
       },
       onError: reloadModelOnConflict,
       successMessage: 'Nuevo aspecto agregado a la característica seleccionada.',
@@ -6859,7 +6988,7 @@
       button: ev.currentTarget,
       loadingText: 'Actualizando…',
       pendingMessage: 'Consultando modelo de evaluación…',
-      execute: () => refreshAll('Modelo de evaluación actualizado.'),
+      execute: () => refreshAdminModel('Modelo de evaluación actualizado.'),
       successMessage: 'Modelo de evaluación actualizado.',
       silentToast: true,
     });
@@ -6891,7 +7020,7 @@
         macrostructureId: macro.id,
         reportIds,
       }),
-      onSuccess: () => refreshAll('Cambios propagados a borradores activos.'),
+      onSuccess: () => refreshAdminModel('Cambios propagados a borradores activos.'),
       onError: reloadModelOnConflict,
       successMessage: 'Cambios propagados a borradores activos.',
     });
