@@ -41,8 +41,9 @@ function buildPackage({ factor9Title } = {}) {
     const raw = file.bytes.toString('utf8');
     const crlf = raw.includes('\r\n');
     const updated = excelMap.get(file.name);
-    if (updated === undefined || updated === raw.replace(/\r\n/g, '\n')) return file;
-    return { ...file, bytes: Buffer.from(crlf ? updated.replace(/\n/g, '\r\n') : updated) };
+    const normalized = updated?.replace(/\r\n/g, '\n');
+    if (normalized === undefined || normalized === raw.replace(/\r\n/g, '\n')) return file;
+    return { ...file, bytes: Buffer.from(crlf ? normalized.replace(/\n/g, '\r\n') : normalized) };
   });
   const withCharts = integrateCharts(withExcel);
   const withWord = transformWord([

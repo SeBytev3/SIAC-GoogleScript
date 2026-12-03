@@ -556,6 +556,17 @@ function createGasDemoRuntime(options = {}) {
     { sectionId: 'p5035', assignees: [bieInv.principalId], dueDate: '2027-04-30', areaId: 'BIE', aspectIds: ['ASP-39'] },
   ];
 
+  if (options.seedScopedCoordinator === true) {
+    rpcOk('siac43UserInvite', {
+      requestId: 'seed-inv-coordinacion',
+      email: 'coord.noadmin@gmail.com',
+      fullName: 'Coordinadora Programa',
+      areaId: 'D ING',
+      grants: [{ role: 'coordination', programId: ingProgramId }],
+    }, adminToken);
+    loginViaOidc('coord.noadmin@gmail.com', 'sub-coord-noadmin');
+  }
+
   if (options.seedAutorIng !== false) {
     const ingInv = rpcOk('siac43UserInvite', {
       requestId: 'seed-inv-autor-ing',

@@ -1349,7 +1349,7 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
       return result;
     }
     const length = scopes.filter(key => siacGmailOwn_(grant ?? {}, key)).length;
-    const allowed = ['admin', 'owner_admin', 'superadministrador'].includes(role) ? [0] :
+    const allowed = ['admin', 'owner_admin', 'superadministrador', 'superadmin_delegado'].includes(role) ? [0] :
       role === 'autor' ? [0, 1, 2, 3] :
       role === 'author' ? [3] :
       role === 'reviewer' ? [2] :
@@ -1380,13 +1380,9 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
   const founderMailbox = deps.founderEmail ? siacGmailMailboxKey_(deps.founderEmail) : null;
   const isOwnerAdmin = p => p?.active === true && p.grants.some(grant => grant.role === 'owner_admin' || grant.role === 'superadministrador');
   const isAdmin = p => p?.active === true && p.grants.some(grant =>
-    ['admin', 'owner_admin', 'superadministrador', 'gestor_planeacion'].includes(grant.role));
-  const canManageUsers = p => p?.active === true && p.grants.some(grant => {
-    if (['admin', 'owner_admin', 'superadministrador'].includes(grant.role)) return true;
-    return grant.role === 'gestor_planeacion' && (!Array.isArray(grant.capabilities) || grant.capabilities.includes('users'));
-  });
-  const hasAdminRole = grants => Array.isArray(grants) && grants.some(grant =>
-    ['admin', 'owner_admin', 'superadministrador', 'gestor_planeacion'].includes(grant.role));
+    ['admin', 'owner_admin', 'superadministrador', 'superadmin_delegado', 'gestor_planeacion'].includes(grant.role));
+  const canManageUsers = p => siac44HasCap_(p, 'users');
+  const hasDelegatedSuperadmin = grants => grants?.some(grant => grant.role === 'superadmin_delegado');
   const hasOwnerAdminRole = grants => Array.isArray(grants) && grants.some(grant =>
     grant.role === 'owner_admin' || grant.role === 'superadministrador');`],
       ['input-fields', `      if (field === 'email') {
@@ -1455,16 +1451,20 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
       const administrator = view.principals.get(actor);
       if (!canManageUsers(administrator) || administrator.epoch !== epoch) siacGmailDeny_();
       const actorIsOwner = view.ownerAdminId === null ? isAdmin(administrator) : (isOwnerAdmin(administrator) && administrator.id === view.ownerAdminId);
+      const actorIsTitular = actorIsOwner && view.ownerAdminId === administrator.id;
+      const target = view.principals.get(input?.principalId);
+      const targetGrants = target?.status === 'pending' ? target.intendedGrants : target?.grants;
+      if (!actorIsTitular && (hasDelegatedSuperadmin(input?.grants) ||
+          (['setGrants', 'updateUser43', 'suspend', 'restore', 'revoke'].includes(action) && hasDelegatedSuperadmin(targetGrants)))) {
+        siacGmailDeny_();
+      }
       if (action === 'inviteUser') {
         if (hasOwnerAdminRole(input?.grants)) siacGmailDeny_();
-        if (!actorIsOwner && hasAdminRole(input?.grants)) siacGmailDeny_();
       } else if (action === 'setGrants') {
         const target = view.principals.get(input?.principalId);
         if (!target) siacGmailDeny_();
         const targetGrants = target.status === 'pending' ? (target.intendedGrants ?? []) : (target.grants ?? []);
         if (target.id === view.ownerAdminId || hasOwnerAdminRole(targetGrants) || hasOwnerAdminRole(input?.grants)) siacGmailDeny_();
-        if (!actorIsOwner && (hasAdminRole(targetGrants) !== hasAdminRole(input?.grants) ||
-            (target.id !== administrator.id && hasAdminRole(targetGrants)))) siacGmailDeny_();
       } else if (action === 'updateUser43') {
         const target = view.principals.get(input?.principalId);
         if (!target) siacGmailDeny_();
@@ -1474,15 +1474,12 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
           if (!hasOwnerAdminRole(input?.grants)) siacGmailDeny_();
         } else {
           if (hasOwnerAdminRole(input?.grants)) siacGmailDeny_();
-          if (!actorIsOwner && (hasAdminRole(targetGrants) !== hasAdminRole(input?.grants) ||
-              (target.id !== administrator.id && hasAdminRole(targetGrants)))) siacGmailDeny_();
         }
       } else if (['suspend', 'restore', 'revoke'].includes(action)) {
         const target = view.principals.get(input?.principalId);
         if (!target) siacGmailDeny_();
         const targetGrants = target.status === 'pending' ? (target.intendedGrants ?? []) : (target.grants ?? []);
         if (target.id === view.ownerAdminId || hasOwnerAdminRole(targetGrants)) siacGmailDeny_();
-        if (!actorIsOwner && hasAdminRole(targetGrants)) siacGmailDeny_();
       }
     }
   }`],
@@ -1753,7 +1750,7 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
       if (!view.ownershipTransfer || at >= view.ownershipTransfer.expiresAt || input.confirmTransfer !== true) siacGmailDeny_();
       const fromP = view.principals.get(view.ownershipTransfer.fromPrincipalId);
       if (!fromP || p.status !== 'bound' || p.active !== true || !p.identity?.sub) siacGmailDeny_();
-      p.grants = [{ role: 'owner_admin' }, ...p.grants.filter(g => g.role !== 'admin' && g.role !== 'owner_admin')];
+      p.grants = [{ role: 'owner_admin' }, ...p.grants.filter(g => !['admin', 'owner_admin', 'superadmin_delegado'].includes(g.role))];
       p.epoch++;
       fromP.grants = view.ownershipTransfer.priorAdminMode === 'keep_admin'
         ? [{ role: 'admin' }, ...fromP.grants.filter(g => g.role !== 'admin' && g.role !== 'owner_admin')]
@@ -2006,8 +2003,7 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
     if (grant.role !== role) return false;`,
         `  return p.grants.some(grant => {
     if (role === 'admin') {
-      if (!['admin', 'owner_admin', 'superadministrador', 'gestor_planeacion'].includes(grant.role)) return false;
-      return !siacOwn_(grant, 'programId') && !siacOwn_(grant, 'reportId') && !siacOwn_(grant, 'sectionId');
+      return siac44HasPlanningAdministrationGrant_(grant);
     }
     if (role === 'owner_admin') {
       if (grant.role !== 'owner_admin' && grant.role !== 'superadministrador') return false;
@@ -2214,6 +2210,23 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
     ]],
 
     ['GmailProjection.gs', [
+      ['registry-profile-equivalents', 'grants: p.grants.map(grant => siac42PlanningGrantDto_(grant, text)),',
+        'grants: p.grants.map(grant => siac44GrantDto_(grant, text)),'],
+      ['workflow-reviewer-availability', `  let reviewerCandidates = [];
+  if (!workflow && coord && config.workflowPolicy?.separateDuties === true) {
+    reviewerCandidates = siacGmailEligibleReviewers_(entry, registry).filter(p => people.some(candidate =>
+      candidate.id !== p.id && siacGmailForReport_(entry, candidate, 'approver'))).map(siacGmailPersonDto_);
+  }`, `  const canConfigureReviewer = !workflow && coord && config.workflowPolicy?.separateDuties === true &&
+    (siacGmailForReport_(entry, principal, 'coordination') || siac44HasCap_(principal, 'reports'));
+  let reviewerCandidates = [];
+  if (canConfigureReviewer) {
+    const authors = siacGmailAttachAuthors_(entry);
+    const roster = siacGmailRoster_(entry, registry, null, { isSubmit: true, authors });
+    reviewerCandidates = siacGmailEligibleReviewers_(entry, registry, undefined, authors)
+      .filter(p => siacWorkflowHasApprover_(roster, p.journalActorKey, authors)).map(siacGmailPersonDto_);
+  }`],
+      ['workflow-reviewer-availability-dto', '...capabilities, canActivate: reviewerCandidates.length > 0, reviewerCandidates, editions,',
+        '...capabilities, canConfigureReviewer, canActivate: reviewerCandidates.length > 0, reviewerCandidates, editions,'],
       ['list-aliases-and-archived', `function siacGmailList_(state, principal, config) {
   const text = siacGmailText_(config);
   const admin = siacGmailGrant_(principal, 'admin');
@@ -2537,6 +2550,17 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
     ]],
 
     ['Siac42Planning.gs', [
+      ['planning-profile-equivalents-excel-history', 'change.grants.map(grant => siac42PlanningGrantDto_(grant, text))',
+        'change.grants.map(grant => siac44GrantDto_(grant, text))'],
+      ['planning-profile-equivalents-history', 'input.grants.map(grant => siac42PlanningGrantDto_(grant, text))',
+        'input.grants.map(grant => siac44GrantDto_(grant, text))'],
+      ['planning-global-profile-scope', "    const validateGrant = grant => grant.role === 'admin' || siac42PlanningGrantExists_(journal(), grant);",
+        '    const validateGrant = grant => grant.programId === undefined || siac42PlanningGrantExists_(journal(), grant);'],
+      ['planning-profile-equivalents-update', '      const grants = siacGmailRegistryGrants_(payload.grants);',
+        `      const target = view.principals.get(payload.principalId);
+      const current = (target?.status === 'pending' ? target.intendedGrants : target?.grants) ?? [];
+      const grants = siacGmailRegistryGrants_(Array.isArray(payload.grants)
+        ? payload.grants.map(grant => siac44RegistryGrant_(grant, current)) : payload.grants);`],
       ['planning-sealed-report-origins', `  const { events } = siacWorkspaceLoadJournal_(siacWorkspaceJournalConfig_(runtime.config), false);
   return siacReplay_(events);`,
         `  const { events } = siacWorkspaceLoadJournal_(siacWorkspaceJournalConfig_(runtime.config), false);
@@ -2606,23 +2630,21 @@ function siac42PlanningReports_(state, text, reportOrigins = state.reportOrigins
           const isOwnerAdminActor = Boolean(grants?.some(grant => grant.role === 'owner_admin'));
           if (actor?.active !== true || !internalId(actor.id) || !safeTime(actor.epoch) || !email ||
               (!isOwnerAdminActor && mailbox(email) === owner) ||
-              !grants?.some(grant => grant.role === 'admin' || grant.role === 'owner_admin')) {
+              !siac44HasCap_(actor, 'users')) {
             fail('USERS_ADMIN_REQUIRED', 'Sólo Planeación puede administrar el padrón.');
           }`],
       ['excel-protect-owner-admin-row', `    if (key === mailbox(actor.email) || current?.id === actor.id) issues.push('self-change');
     else if (key === owner) issues.push('owner-mailbox');`,
         `    if (key === mailbox(actor.email) || current?.id === actor.id) issues.push('self-change');
-    else if (key === owner || current?.grants?.some(g => g.role === 'owner_admin')) issues.push('owner-mailbox');`],
+    else if (key === owner || [...(current?.grants || []), ...(current?.intendedGrants || [])]
+      .some(g => ['owner_admin', 'superadministrador', 'superadmin_delegado'].includes(g.role))) issues.push('owner-mailbox');`],
     ]],
 
     ['Siac42ExcelGateway.gs', [
       ['excel-invited-by-admin', `      const principal = helpers.newPrincipal(view, assigned.get(change.email), change.email);
       principal.name = change.name;
       principal.intendedGrants = change.grants.map(grant => ({ ...grant }));
-      principal.version = 1;`, `      if (change.grants.some(g => g.role === 'owner_admin')) siacGmailDeny_();
-      const actorPrincipal = view.principals.get(actor);
-      const actorIsOwner = view.ownerAdminId === null ? helpers.isAdmin(actorPrincipal) : Boolean(helpers.isOwnerAdmin?.(actorPrincipal));
-      if (!actorIsOwner && change.grants.some(g => g.role === 'admin')) siacGmailDeny_();
+      principal.version = 1;`, `      if (change.grants.some(g => ['owner_admin', 'superadministrador', 'superadmin_delegado'].includes(g.role))) siacGmailDeny_();
       const principal = helpers.newPrincipal(view, assigned.get(change.email), change.email);
       principal.name = change.name;
       principal.fullName = change.name;
@@ -2635,18 +2657,11 @@ function siac42PlanningReports_(state, text, reportOrigins = state.reportOrigins
       principal.name = change.name;`, `      if (!principal || principal.id === actor || principal.email !== change.email ||
           matches.length !== 1 || matches[0] !== principal ||
           !['pending', 'bound'].includes(principal.status)) siacGmailDeny_();
-      const actorPrincipal = view.principals.get(actor);
-      const actorIsOwner = view.ownerAdminId === null ? helpers.isAdmin(actorPrincipal) : Boolean(helpers.isOwnerAdmin?.(actorPrincipal));
       const curGrants = principal.status === 'pending' ? (principal.intendedGrants ?? []) : (principal.grants ?? []);
-      if (principal.id === view.ownerAdminId || curGrants.some(g => g.role === 'owner_admin')) siacGmailDeny_();
-      if (siacGmailOwn_(change, 'grants')) {
-        if (change.grants.some(g => g.role === 'owner_admin')) siacGmailDeny_();
-        const hadAdmin = curGrants.some(g => g.role === 'admin');
-        const nextAdmin = change.grants.some(g => g.role === 'admin');
-        if (!actorIsOwner && (hadAdmin || nextAdmin)) siacGmailDeny_();
-      } else if (!actorIsOwner && curGrants.some(g => g.role === 'admin')) {
-        siacGmailDeny_();
-      }
+      if (principal.id === view.ownerAdminId ||
+          curGrants.some(g => ['owner_admin', 'superadministrador', 'superadmin_delegado'].includes(g.role))) siacGmailDeny_();
+      if (siacGmailOwn_(change, 'grants') &&
+          change.grants.some(g => ['owner_admin', 'superadministrador', 'superadmin_delegado'].includes(g.role))) siacGmailDeny_();
       principal.name = change.name;
       principal.fullName = change.name;`],
       ['excel-list-users-fullname', `          listUsers: () => [...view.principals.values()].map(p => ({

@@ -682,39 +682,66 @@ function siac43CatalogPayload_(text, state, isAdmin = false, options = {}) {
   };
 }
 
-function siac44HasCap_(principal, cap) {
-  if (principal?.active !== true || !Array.isArray(principal.grants)) return false;
-  return principal.grants.some(grant => {
-    if (!grant) return false;
-    if (grant.role === 'owner_admin' || grant.role === 'superadministrador' || grant.role === 'admin') return true;
-    if (grant.role === 'gestor_planeacion') {
-      return !Array.isArray(grant.capabilities) || grant.capabilities.includes(cap);
-    }
-    return false;
-  });
+function siac44HasPlanningAdministrationGrant_(grant) {
+  return ['admin', 'owner_admin', 'superadministrador', 'superadmin_delegado', 'gestor_planeacion',
+    'coordination', 'reviewer', 'approver'].includes(grant?.role);
 }
+
+function siac44HasCap_(principal, _cap) {
+  return principal?.active === true && Array.isArray(principal.grants) &&
+    principal.grants.some(siac44HasPlanningAdministrationGrant_);
+}
+
+const SIAC44_PROFILE_EQUIVALENTS_ = new Map([
+  ['owner_admin', ['superadministrador']],
+  ['superadmin_delegado', ['superadministrador']],
+  ['admin', ['gestor_planeacion']],
+  ['author', ['autor', 'assigned']],
+  ['reader', ['consultor', 'approved']],
+  ['coordination', ['gestor_planeacion', 'coordinate']],
+  ['reviewer', ['gestor_planeacion', 'review']],
+  ['approver', ['gestor_planeacion', 'approve']],
+]);
 
 function siac44CumulativeProfiles_(grants) {
   const list = Array.isArray(grants) ? grants : [];
-  const set = new Set();
-  for (const grant of list) {
-    if (!grant) continue;
-    if (grant.role === 'owner_admin' || grant.role === 'superadministrador') set.add('superadministrador');
-    else if (grant.role === 'admin' || grant.role === 'gestor_planeacion' ||
-        ['coordination', 'reviewer', 'approver'].includes(grant.role)) set.add('gestor_planeacion');
-    else if (grant.role === 'autor' || grant.role === 'author') set.add('autor');
-    else if (grant.role === 'consultor' || grant.role === 'reader') set.add('consultor');
-  }
+  const set = new Set(list.map(grant => SIAC44_PROFILE_EQUIVALENTS_.get(grant?.role)?.[0] ?? grant?.role));
   const order = ['consultor', 'autor', 'gestor_planeacion', 'superadministrador'];
   return order.filter(item => set.has(item));
 }
 
 function siac44GrantDto_(grant, text) {
   const base = siac42PlanningGrantDto_(grant, text);
+  const equivalent = SIAC44_PROFILE_EQUIVALENTS_.get(base.role);
+  if (equivalent) {
+    const [role, capability] = equivalent;
+    return { ...base, role, ...(capability ? { capabilities: [capability] } : {}) };
+  }
   if (grant?.role === 'gestor_planeacion' && Array.isArray(grant.capabilities)) {
     base.capabilities = grant.capabilities.slice();
   }
   return base;
+}
+
+// A canonical profile can hold scoped rights without granting the global profile's rights.
+// The signed registry keeps the original policy keys so replay and session epochs stay valid.
+function siac44RegistryGrant_(grant, currentGrants) {
+  if (!grant || typeof grant !== 'object' || Array.isArray(grant)) return grant;
+  if (grant.programId !== undefined && Array.isArray(grant.capabilities) && grant.capabilities.length === 1) {
+    for (const [policyRole, [role, capability]] of SIAC44_PROFILE_EQUIVALENTS_) {
+      if (capability && role === grant.role && capability === grant.capabilities[0]) {
+        const { capabilities, ...scope } = grant;
+        return { ...scope, role: policyRole };
+      }
+    }
+  }
+  if (grant.programId === undefined && grant.capabilities === undefined) {
+    for (const current of currentGrants) {
+      const equivalent = SIAC44_PROFILE_EQUIVALENTS_.get(current.role);
+      if (equivalent?.length === 1 && equivalent[0] === grant.role) return { ...grant, role: current.role };
+    }
+  }
+  return grant.role === 'superadministrador' ? { ...grant, role: 'superadmin_delegado' } : grant;
 }
 
 function siac43IsOwnerAdmin_(principal, view) {
@@ -755,12 +782,12 @@ function siac43RequireAdmin_(runtime, token, store, view, cap) {
 
 function siac43SanitizePrincipalDto_(p, text, view) {
   const fullName = text(p.fullName || p.name || '');
+  const effectiveGrants = (p.status === 'pending' ? p.intendedGrants : p.grants) ?? [];
   const grants = (p.grants ?? []).map(grant => siac44GrantDto_(grant, text));
   const intendedGrants = (p.intendedGrants ?? []).map(grant => siac44GrantDto_(grant, text));
-  const effectiveGrants = p.status === 'pending' ? intendedGrants : grants;
   const isOwnerAdmin = Boolean(effectiveGrants.some(g => g.role === 'owner_admin' || g.role === 'superadministrador') ||
     (view && view.ownerAdminId === p.id));
-  const isAdmin = Boolean(isOwnerAdmin || effectiveGrants.some(g => g.role === 'admin' || g.role === 'gestor_planeacion'));
+  const isAdmin = isOwnerAdmin || effectiveGrants.some(siac44HasPlanningAdministrationGrant_);
   return {
     id: p.id,
     email: p.email,
@@ -779,9 +806,10 @@ function siac43SanitizePrincipalDto_(p, text, view) {
   };
 }
 
-function siac43ValidateGrantsAgainstJournal_(runtime, store, grants, stateRef) {
-  const normalized = siacGmailRegistryGrants_(grants);
-  const needsJournal = grant => !['admin', 'owner_admin', 'superadministrador', 'gestor_planeacion'].includes(grant.role) &&
+function siac43ValidateGrantsAgainstJournal_(runtime, store, grants, stateRef, currentGrants = []) {
+  const normalized = siacGmailRegistryGrants_(Array.isArray(grants)
+    ? grants.map(grant => siac44RegistryGrant_(grant, currentGrants)) : grants);
+  const needsJournal = grant => !['admin', 'owner_admin', 'superadministrador', 'superadmin_delegado', 'gestor_planeacion'].includes(grant.role) &&
     !(grant.role === 'autor' && grant.programId === undefined);
   if (normalized.some(needsJournal)) {
     if (!stateRef.journal) stateRef.journal = siac42PlanningJournal_(runtime, store);
@@ -851,8 +879,8 @@ function siac43UserInviteRpc_(runtime, payload, token) {
     if (grants.some(g => g.role === 'owner_admin' || g.role === 'superadministrador')) {
       siacFail_('FORBIDDEN', 'El rol de administrador principal no puede asignarse por invitación.');
     }
-    if (!siac43CanManageAdmins_(admin, view) && grants.some(g => g.role === 'admin' || g.role === 'gestor_planeacion')) {
-      siacFail_('FORBIDDEN', 'Solo el administrador principal puede otorgar el rol de administrador.');
+    if (grants.some(g => g.role === 'superadmin_delegado') && !siac43IsOwnerAdmin_(admin, view)) {
+      siacFail_('FORBIDDEN', 'Solo el titular puede asignar Superadministradores.');
     }
     const receipt = runtime.registry.mutate(store, { id: admin.id, epoch: admin.epoch }, {
       action: 'inviteUser',
@@ -878,6 +906,7 @@ function siac43UserInviteRpc_(runtime, payload, token) {
       status: created.status,
       invitedByAdmin: created.invitedByAdmin === true,
       intendedGrants: (created.intendedGrants ?? []).map(g => siac44GrantDto_(g, text)),
+      user: siac43SanitizePrincipalDto_(created, text, fresh),
     };
   });
   if (!result.replayed && result.status === 'pending') {
@@ -910,10 +939,12 @@ function siac43UserUpdateRpc_(runtime, payload, token) {
     }
     const targetGrants = target.status === 'pending' ? (target.intendedGrants ?? []) : (target.grants ?? []);
     const rawGrants = siacOwn_(payload, 'grants') ? payload.grants : targetGrants;
-    const grants = siac43ValidateGrantsAgainstJournal_(runtime, store, rawGrants, {});
+    const grants = siac43ValidateGrantsAgainstJournal_(runtime, store, rawGrants, {}, targetGrants);
     const actorIsOwner = siac43CanManageAdmins_(admin, view);
     const isOwnerGrant = g => g.role === 'owner_admin' || g.role === 'superadministrador';
-    const isAdminGrant = g => g.role === 'admin' || g.role === 'gestor_planeacion';
+    if (!siac43IsOwnerAdmin_(admin, view) && [...targetGrants, ...grants].some(g => g.role === 'superadmin_delegado')) {
+      siacFail_('FORBIDDEN', 'Solo el titular puede gestionar un Superadministrador.');
+    }
     const targetIsOwner = target.id === view.ownerAdminId || targetGrants.some(isOwnerGrant);
     if (targetIsOwner) {
       if (!actorIsOwner || target.id !== admin.id) {
@@ -925,11 +956,6 @@ function siac43UserUpdateRpc_(runtime, payload, token) {
     } else {
       if (grants.some(isOwnerGrant)) {
         siacFail_('FORBIDDEN', 'El rol de administrador principal solo se asigna por transferencia autorizada.');
-      }
-      const hadAdmin = targetGrants.some(isAdminGrant);
-      const nextAdmin = grants.some(isAdminGrant);
-      if (!actorIsOwner && (hadAdmin !== nextAdmin || (target.id !== admin.id && hadAdmin))) {
-        siacFail_('FORBIDDEN', 'Solo el administrador principal puede gestionar roles de administrador.');
       }
     }
     const receipt = runtime.registry.mutate(store, { id: admin.id, epoch: admin.epoch }, {
@@ -981,8 +1007,8 @@ function siac43UserToggleRpc_(runtime, payload, token) {
     if (target.id === view.ownerAdminId || targetGrants.some(g => g.role === 'owner_admin' || g.role === 'superadministrador')) {
       siacFail_('FORBIDDEN', 'No se puede suspender ni revocar al administrador principal.');
     }
-    if (!siac43CanManageAdmins_(admin, view) && targetGrants.some(g => g.role === 'admin' || g.role === 'gestor_planeacion')) {
-      siacFail_('FORBIDDEN', 'Solo el administrador principal puede cambiar el estado de otro administrador.');
+    if (!siac43IsOwnerAdmin_(admin, view) && targetGrants.some(g => g.role === 'superadmin_delegado')) {
+      siacFail_('FORBIDDEN', 'Solo el titular puede cambiar el acceso de un Superadministrador.');
     }
     const receipt = runtime.registry.mutate(store, { id: admin.id, epoch: admin.epoch }, {
       action: payload.action,
@@ -991,12 +1017,14 @@ function siac43UserToggleRpc_(runtime, payload, token) {
     });
     const fresh = runtime.registry.state(store);
     siac43RequireAdmin_(runtime, token, store, fresh, 'users');
+    const text = siacGmailText_(runtime.config);
     return {
       requestId: receipt.requestId,
       action: receipt.action,
       principalId: receipt.principalId,
       ordinal: receipt.ordinal,
       replayed: receipt.replayed,
+      user: siac43SanitizePrincipalDto_(fresh.principals.get(receipt.principalId), text, fresh),
     };
   });
 }
@@ -1246,7 +1274,7 @@ function siac43UserAuditRpc_(runtime, payload, token) {
             actor: actorLabel,
             actorName: actorResolved.actorName,
             actorEmail: actorResolved.actorEmail,
-            grants: changeGrants.map(g => siac42PlanningGrantDto_(g, text)),
+            grants: changeGrants.map(g => siac44GrantDto_(g, text)),
           });
         }
         continue;
@@ -1266,7 +1294,7 @@ function siac43UserAuditRpc_(runtime, payload, token) {
         actor: actorLabel,
         actorName: actorResolved.actorName,
         actorEmail: actorResolved.actorEmail,
-        grants: Array.isArray(rawGrants) ? rawGrants.map(g => siac42PlanningGrantDto_(g, text)) : [],
+        grants: Array.isArray(rawGrants) ? rawGrants.map(g => siac44GrantDto_(g, text)) : [],
       });
     }
     siac43RequireAdmin_(runtime, token, store, view);
@@ -1416,7 +1444,7 @@ function siac43IsUserEligibleForSection_(entry, target, sectionId) {
   const targetPath = siac42HierarchyPath_(entry.report, entry.sections, sectionId);
   if (!targetPath) return false;
   if (target.active === true) {
-    if (siacGmailGrant_(target, 'owner_admin')) return true;
+    if (siacGmailGrant_(target, 'owner_admin') || target.grants?.some(g => g.role === 'superadmin_delegado')) return true;
     if (siacGmailForReport_(entry, target, 'coordination')) return true;
     if (siac42HierarchyAuthorGrant_(entry, target, sectionId)) return true;
     const authorGrants = siac42HierarchyGrants_(entry.report, target, 'author');
@@ -1425,7 +1453,7 @@ function siac43IsUserEligibleForSection_(entry, target, sectionId) {
   }
   if (target.status === 'pending' && target.invitedByAdmin === true) {
     const intended = target.intendedGrants ?? [];
-    if (intended.some(g => g?.role === 'owner_admin' || g?.role === 'superadministrador')) return true;
+    if (intended.some(g => ['owner_admin', 'superadministrador', 'superadmin_delegado'].includes(g?.role))) return true;
     if (intended.some(g => g?.role === 'autor' && (g.programId === undefined ||
         (g.programId === entry.report.programId && (g.reportId === undefined || g.reportId === entry.report.id) &&
           (g.sectionId === undefined || targetPath.has(g.sectionId)))))) return true;
@@ -1439,36 +1467,42 @@ function siac43IsUserEligibleForSection_(entry, target, sectionId) {
   return false;
 }
 
-function siac43SectionComments_(wf, sectionId, actorDirectory, text, registry = null) {
-  const comments = [];
+function siac43IndexSectionComments_(wf, actorDirectory, text, registry = null) {
+  const bySection = new Map();
   for (const item of wf?.history ?? []) {
-    if (item.sectionId !== sectionId || !item.observation) continue;
-    const resolved = siac43ResolveActor_(item.actor || '', registry, text);
-    const actorInfo = actorDirectory ? actorDirectory.get(item.actor || '') : null;
-    comments.push({
+    if (!item.sectionId || !item.observation) continue;
+    const actor = item.actor || '';
+    const person = actorDirectory?.get(actor);
+    const resolved = person ?? siac43ResolveActor_(actor, registry, text);
+    if (!bySection.has(item.sectionId)) bySection.set(item.sectionId, []);
+    bySection.get(item.sectionId).push({
       at: item.at || null,
-      actorName: actorInfo ? actorInfo.fullName : resolved.actorName,
-      actorEmail: actorInfo ? actorInfo.email : resolved.actorEmail,
+      actorName: person ? person.fullName : resolved.actorName,
+      actorEmail: person ? person.email : resolved.actorEmail,
       status: item.status || '',
       observation: text(item.observation),
     });
   }
-  return comments;
+  return bySection;
 }
 
-function siac43FactorSubtreeIds_(entry, rootId) {
+function siac43SectionChildren_(sections) {
   const childrenByParent = new Map();
-  for (const sec of entry.sections.values()) {
+  for (const sec of sections.values()) {
     if (sec.parentId) {
       if (!childrenByParent.has(sec.parentId)) childrenByParent.set(sec.parentId, []);
       childrenByParent.get(sec.parentId).push(sec.id);
     }
   }
+  return childrenByParent;
+}
+
+function siac43FactorSubtreeIds_(entry, rootId, childrenByParent) {
   const visited = [];
   const seen = new Set();
   const queue = [rootId];
-  while (queue.length) {
-    const current = queue.shift();
+  for (let i = 0; i < queue.length; i++) {
+    const current = queue[i];
     if (!current || seen.has(current) || !entry.sections.has(current)) continue;
     seen.add(current);
     visited.push(current);
@@ -2202,11 +2236,16 @@ function siac43NotifyMarkAllRpc_(runtime, payload, token) {
 }
 
 function siac43MyWorkspaceRpc_(runtime, payload, token) {
-  if (!siacObject_(payload) || !siacHasOnlyFields_(payload, ['includeBundle'])) siacInput_('la solicitud');
+  if (!siacObject_(payload) || !siacHasOnlyFields_(payload, ['includeBundle', 'includeModel', 'reportId', 'scope'])) siacInput_('la solicitud');
   if (siacOwn_(payload, 'includeBundle') && payload.includeBundle !== undefined && typeof payload.includeBundle !== 'boolean') {
     siacInput_('la solicitud');
   }
   const includeBundle = payload.includeBundle === true;
+  if (payload.includeModel !== undefined && typeof payload.includeModel !== 'boolean') siacInput_('la solicitud');
+  const includeModel = payload.includeModel !== false;
+  const reportId = payload.reportId === undefined ? null : siacLabel_(payload.reportId, 'el informe');
+  const scope = payload.scope;
+  if (scope !== undefined && (reportId || !['reports', 'programs', 'review'].includes(scope))) siacInput_('la vista solicitada');
   const workspaceResult = runtime.journalTransaction((events, _append, store) => {
     const rawRegistry = runtime.registry.state(store);
     const checkSession = () => siacGmailSession_(runtime, token, store, rawRegistry);
@@ -2222,6 +2261,7 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
     const canModelGlobal = siac44HasCap_(principal, 'model');
     const canUsersGlobal = siac44HasCap_(principal, 'users');
     const canProgramsGlobal = siac44HasCap_(principal, 'programs');
+    if (scope === 'programs' && (!isAdmin || (!canProgramsGlobal && !canUsersGlobal))) siacNotFound_();
     const hasAutorProfile = principal.active === true && (principal.grants ?? []).some(g => g?.role === 'autor');
     const canCreateAnyReport = canReportsGlobal ||
       [...state.programs.values()].some(prog => prog.archived !== true && siacGmailGrant_(principal, 'coordination', prog.id)) ||
@@ -2278,14 +2318,19 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
     }
 
     const roleSet = new Set((principal.grants ?? []).map(g => g.role));
+    const profiles = siac44CumulativeProfiles_(principal.grants);
     const isOwnerAdmin = siac43IsOwnerAdmin_(principal, registry);
     const profile = {
       principalId: principal.id,
       email: principal.email,
       fullName: text(principal.fullName || principal.name || ''),
       areaId: principal.areaId || '',
-      roles: [...roleSet].sort(),
-      cumulativeProfiles: siac44CumulativeProfiles_(principal.grants ?? []),
+      roles: profiles,
+      cumulativeProfiles: profiles,
+      scopeCapabilities: {
+        coordinate: roleSet.has('coordination'),
+        review: roleSet.has('coordination') || roleSet.has('reviewer') || roleSet.has('approver'),
+      },
       capabilities: {
         reports: canReportsGlobal,
         model: canModelGlobal,
@@ -2295,6 +2340,7 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
         programs: canProgramsGlobal,
       },
       isAdmin,
+      canAccessAdministration: isAdmin || profiles.includes('gestor_planeacion'),
       isOwnerAdmin,
     };
 
@@ -2306,6 +2352,7 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
     const archivedReports = [];
 
     for (const entry of state.reports.values()) {
+      if (reportId && entry.report.id !== reportId) continue;
       if (entry.report.archived === true) {
         if (isAdmin) {
           const archActor = siac43ResolveActor_(entry.report.archivedBy || '', rawRegistry, text);
@@ -2325,6 +2372,7 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
         }
         continue;
       }
+      if (scope === 'reports' || scope === 'programs') continue;
       const wf = entry.workflow;
       const edition = wf && siacWorkflowCurrent_(wf);
       const editableReport = Boolean(wf && siacWorkflowEditable_(edition));
@@ -2366,6 +2414,8 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
 
       const hasExplicitFactors = [...entry.sections.values()].some(sec => sec.kind === 'factor');
       const breakdownKind = hasExplicitFactors ? 'factor' : 'chapter';
+      const childrenByParent = fullReportAccess ? siac43SectionChildren_(entry.sections) : null;
+      const commentsBySection = siac43IndexSectionComments_(wf, actorDirectory, text, rawRegistry);
 
       for (const section of entry.sections.values()) {
         const effStatus = siac43EffectiveStatus_(entry, section);
@@ -2402,7 +2452,7 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
             supportNames: hSupportNames,
           };
         });
-        const comments = siac43SectionComments_(wf, section.id, actorDirectory, text, rawRegistry);
+        const comments = commentsBySection.get(section.id) ?? [];
 
         if (isAssignedAuthor) assignedSectionIds.add(section.id);
         if (fullReportAccess || isAssignedAuthor || isSectionReader) {
@@ -2461,7 +2511,7 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
         }
 
         if (fullReportAccess && section.kind === breakdownKind) {
-          const subtreeIds = siac43FactorSubtreeIds_(entry, section.id);
+          const subtreeIds = siac43FactorSubtreeIds_(entry, section.id, childrenByParent);
           const fCounts = {
             pendiente: 0,
             en_elaboracion: 0,
@@ -2641,6 +2691,45 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
       }
     }
 
+    if (reportId) {
+      checkSession();
+      return {
+        reportId, myTasks, reviewQueue, summary: { programs: summaryPrograms },
+        deadlinesSummary: { today: todayBogota, overdueItems, upcomingItems },
+      };
+    }
+    if (scope === 'review') {
+      checkSession();
+      return { reviewQueue };
+    }
+    if (scope) {
+      const list = siacGmailList_(state, principal, runtime.config);
+      const reports = {
+        list,
+        archivedReports: isAdmin && canReportsGlobal ? archivedReports : [],
+        ...(isAdmin && (canReportsGlobal || canAssignGlobal || canUsersGlobal)
+          ? { planningReports: siac42PlanningReports_(state, text, siac43ReportOrigins_(events)) } : {}),
+      };
+      checkSession();
+      if (scope === 'reports') return reports;
+      const reportCounts = new Map();
+      for (const report of list.reports) {
+        reportCounts.set(report.programId, (reportCounts.get(report.programId) || 0) + 1);
+      }
+      return {
+        ...reports,
+        catalog,
+        archivedPrograms: catalog.archivedPrograms || [],
+        institutionalPrograms: catalog.programs.map(program => ({
+          ...program,
+          reportCount: reportCounts.get(program.id) || 0,
+          canCreateReport: canReportsGlobal || siacGmailGrant_(principal, 'coordination', program.id),
+          inJournal: state.programs.has(program.id),
+        })),
+        programGovernance: siac43ProgramGovernanceDto_(state, rawRegistry, rawPrincipal, text),
+      };
+    }
+
     const canAssignMatrix = canAssignGlobal || (principal.grants ?? []).some(g => g?.role === 'coordination');
     const assignableUsers = canAssignMatrix
       ? [...registry.principals.values()]
@@ -2715,11 +2804,12 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
     let bundle;
     if (includeBundle) {
       bundle = {
+        reportBundle: true,
         list: siacGmailList_(state, principal, runtime.config),
         ...(isAdmin ? {
           ...(canUsersGlobal ? { users: siac43UsersListDto_(rawRegistry, rawPrincipal, text, '') } : {}),
           ...(canReportsGlobal || canAssignGlobal || canUsersGlobal ? { planningReports: siac42PlanningReports_(state, text, siac43ReportOrigins_(events)) } : {}),
-          ...(canModelGlobal ? { model: siac43ModelGetDto_(state, rawRegistry, text) } : {}),
+          ...(canModelGlobal && includeModel ? { model: siac43ModelGetDto_(state, rawRegistry, text) } : {}),
           ...(programGovernance ? { programGovernance } : {}),
         } : {}),
       };
@@ -2751,7 +2841,7 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
         ...(canReportsGlobal ? { archivedReports } : {}),
         archivedPrograms: catalog.archivedPrograms || [],
       } : {}),
-      ...(isAdmin && canModelGlobal && typeof siac43ComputeModelReconciliation_ === 'function'
+      ...(isAdmin && canModelGlobal && includeModel && typeof siac43ComputeModelReconciliation_ === 'function'
         ? { pendingReconciliationCount: bundle?.model?.pendingReconciliation.count ?? siac43ComputeModelReconciliation_(state).count }
         : {}),
       ...(visibleTransfer ? { ownershipTransfer: visibleTransfer } : {}),
@@ -2759,7 +2849,7 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
       ...(includeBundle ? { bundle } : {}),
     };
   });
-  if (runtime.mail?.enabled?.()) {
+  if (!scope && !reportId && runtime.mail?.enabled?.()) {
     try { siac43DispatchMailNotices_(runtime, []); } catch (_) {}
   }
   return workspaceResult;
@@ -3384,7 +3474,7 @@ function siac43ProgramGovernanceDto_(state, registry, principal, text) {
     eligibleCandidates.sort((a, b) => a.fullName.localeCompare(b.fullName, 'es'));
   }
 
-  const canSetApprovers = siac43CanManageAdmins_(principal, registry);
+  const canSetApprovers = siac44HasCap_(principal, 'programs');
   const isActorApprover = activeApproverIds.has(principal.id);
   const hasOtherApprover = activeApprovers.some(a => a.principalId !== principal.id);
   const canRequestProgram = Boolean(siacGmailGrant_(principal, 'admin'));
@@ -4383,8 +4473,8 @@ function siac43ProgramApproversSetRpc_(runtime, payload, token) {
     const checkSession = () => siacGmailSession_(runtime, token, store, registry);
     const principal = checkSession();
     if (!siac44HasCap_(principal, 'programs')) siacNotFound_();
-    if (!siac43CanManageAdmins_(principal, registry)) {
-      siacFail_('FORBIDDEN', 'Solo el administrador principal puede designar aprobadores de programas.');
+    if (!siac44HasCap_(principal, 'programs')) {
+      siacFail_('FORBIDDEN', 'Se requiere permiso de administración de programas.');
     }
     const command = siac43ValidateProgramApproversCommand_(payload, registry, true);
     const state = siacReplay_(events);
@@ -4556,8 +4646,8 @@ function siac43ProgramRequestDecideRpc_(runtime, payload, token) {
     if (!req) siacNotFound_();
     const isRequester = siac43IsProgramRequester_(req, principal);
     if (decision === 'cancelada') {
-      if (!isRequester && !siac43CanManageAdmins_(principal, registry)) {
-        siacFail_('FORBIDDEN', 'Solo el solicitante o el administrador principal puede cancelar esta solicitud.');
+      if (!isRequester && !siac44HasCap_(principal, 'programs')) {
+        siacFail_('FORBIDDEN', 'Solo el solicitante o un administrador de programas puede cancelar esta solicitud.');
       }
     } else {
       const eligibleIds = new Set(siac43EligibleProgramApprovers_(state, registry).map(p => p.id));
@@ -5286,9 +5376,9 @@ function siac44LocalAuthRpc_(runtime, action, input) {
   const lockMs = 5 * 60 * 1000;
   const kdfIterations = 5000;
   const isPrivileged = p => Boolean(p && Array.isArray(p.grants) && p.grants.some(g =>
-    ['admin', 'owner_admin', 'superadministrador', 'gestor_planeacion'].includes(g?.role)));
+    ['admin', 'owner_admin', 'superadministrador', 'superadmin_delegado', 'gestor_planeacion'].includes(g?.role)));
   const isPendingPrivileged = p => Boolean(p && Array.isArray(p.intendedGrants) && p.intendedGrants.some(g =>
-    ['admin', 'owner_admin', 'superadministrador', 'gestor_planeacion'].includes(g?.role)));
+    ['admin', 'owner_admin', 'superadministrador', 'superadmin_delegado', 'gestor_planeacion'].includes(g?.role)));
 
   if (!runtime?.localAuth || typeof runtime.localAuthTransaction !== 'function') siacGmailDeny_();
 

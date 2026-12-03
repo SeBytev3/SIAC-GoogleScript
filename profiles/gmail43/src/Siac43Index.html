@@ -260,6 +260,7 @@
         <p class="muted">Ingrese con su cuenta de Google autorizada o con su correo y contraseña registrados por Planeación.</p>
         <div class="entry-actions">
           <button id="google-signin-btn" type="button" class="google-cta">Continuar con Google</button>
+          <a id="google-open-link" target="siac-google-oidc" hidden>Abrir Google</a>
         </div>
         <details id="entry-fallback" hidden>
           <summary>¿La ventana de verificación no cerró automáticamente?</summary>
@@ -514,13 +515,13 @@
                         <tr>
                           <td><span class="status-badge status-pendiente"><span aria-hidden="true">&#9675;</span> Pendiente</span></td>
                           <td>Sección asignada sin avances guardados todavía.</td>
-                          <td>Responsable / Autor asignado</td>
+                          <td>Autor asignado</td>
                           <td>Redactar contenido, adjuntar evidencias y guardar avance o enviar a revisión.</td>
                         </tr>
                         <tr>
                           <td><span class="status-badge status-en_elaboracion"><span aria-hidden="true">&#9998;</span> En elaboración</span></td>
                           <td>La persona responsable está redactando o completando el borrador de la sección.</td>
-                          <td>Responsable / Autor asignado</td>
+                          <td>Autor asignado</td>
                           <td>Finalizar contenido y evidencias y pulsar «Enviar a revisión».</td>
                         </tr>
                         <tr>
@@ -532,7 +533,7 @@
                         <tr>
                           <td><span class="status-badge status-requiere_ajustes"><span aria-hidden="true">&#8617;</span> Requiere ajustes</span></td>
                           <td>Devuelta con observaciones; vuelve a estar habilitada para corrección por el autor.</td>
-                          <td>Responsable / Autor asignado</td>
+                          <td>Autor asignado</td>
                           <td>Atender las observaciones, guardar cambios y reenviar a revisión.</td>
                         </tr>
                         <tr>
@@ -770,14 +771,15 @@
               </header>
 
               <section id="workflow-space" class="workflow-space" hidden>
-                <details id="workflow-panel">
+                <form id="workflow-activate" hidden>
+                  <label for="workflow-reviewer">Revisor designado</label>
+                  <select id="workflow-reviewer" name="reviewerId" aria-describedby="workflow-reviewer-note" required></select>
+                  <p id="workflow-reviewer-note" class="muted" role="status" hidden></p>
+                  <button id="workflow-activate-submit" type="submit">Activar seguimiento del informe</button>
+                </form>
+                <details id="workflow-panel" hidden>
                   <summary>Gestión de edición, revisor y estado general del informe</summary>
                   <div style="margin-top:.75rem;">
-                    <form id="workflow-activate" hidden>
-                      <label for="workflow-reviewer">Revisor designado</label>
-                      <select id="workflow-reviewer" name="reviewerId" required></select>
-                      <button type="submit">Activar seguimiento del informe</button>
-                    </form>
                     <div id="workflow-active" hidden>
                       <div class="form-grid">
                         <div>
@@ -937,6 +939,10 @@
                  <select id="matrix-assign-report" name="reportId" aria-describedby="matrix-assign-report-note" required></select>
                  <p id="matrix-assign-report-note" class="muted meta-note" role="status" hidden></p>
               </div>
+              <div id="matrix-assign-section-field" hidden>
+                <label for="matrix-assign-section">Sección del informe</label>
+                <select id="matrix-assign-section" name="sectionId" disabled></select>
+              </div>
               <div>
                 <label for="matrix-assign-factor">Factor institucional</label>
                 <select id="matrix-assign-factor" name="factorCode" required></select>
@@ -1014,7 +1020,8 @@
 
       <!-- TAB 4: ADMINISTRACIÓN -->
        <section id="tab-admin" role="tabpanel" aria-labelledby="nav-admin" hidden>
-        <nav class="nav-tabs" role="tablist" aria-label="Submódulos de administración">
+        <p id="admin-scope-notice" class="notice" hidden>Tu perfil de Gestor de Planeación está limitado a las responsabilidades asignadas. Puedes gestionarlas en Informes y Matriz institucional. La administración institucional requiere un alcance global.</p>
+        <nav id="admin-submodules" class="nav-tabs" role="tablist" aria-label="Submódulos de administración">
           <button id="admin-subtab-users" type="button" role="tab" class="admin-subtab" data-admin-subtab="users" aria-selected="true" aria-controls="admin-users-panel">Usuarios y gobierno</button>
           <button id="admin-subtab-programs" type="button" role="tab" class="admin-subtab" data-admin-subtab="programs" aria-selected="false" aria-controls="admin-programs-panel">Programas académicos</button>
           <button id="admin-subtab-model" type="button" role="tab" class="admin-subtab" data-admin-subtab="model" aria-selected="false" aria-controls="admin-model-panel">
@@ -1042,13 +1049,9 @@
               <label for="invite-area">Área institucional</label>
               <select id="invite-area" name="areaId" required></select>
               <fieldset style="margin-top:.85rem; border:1px solid var(--line); padding:.65rem;">
-                <legend>Perfiles acumulativos (Consultor, Autor, Gestor de Planeación)</legend>
-                <div id="invite-profiles-host"></div>
-              </fieldset>
-              <fieldset style="margin-top:.85rem; border:1px solid var(--line); padding:.65rem;">
-                <legend>Ámbito y rol asignado</legend>
+                <legend>Perfiles</legend>
                 <div id="invite-grants-host"></div>
-                <button id="invite-add-grant" type="button" class="secondary" style="margin-top:.5rem;">Agregar otro ámbito</button>
+                <button id="invite-add-grant" type="button" class="secondary" style="margin-top:.5rem;">Agregar perfil</button>
               </fieldset>
               <button type="submit">Invitar usuario</button>
             </form>
@@ -1075,13 +1078,9 @@
                 <label for="edit-area">Área institucional</label>
                 <select id="edit-area" name="areaId" required></select>
                 <fieldset style="margin-top:.75rem; border:1px solid var(--line); padding:.65rem; background:var(--paper);">
-                  <legend>Perfiles acumulativos</legend>
-                  <div id="edit-profiles-host"></div>
-                </fieldset>
-                <fieldset style="margin-top:.75rem; border:1px solid var(--line); padding:.65rem; background:var(--paper);">
-                  <legend>Permisos por nombre</legend>
+                  <legend>Perfiles</legend>
                   <div id="edit-grants-host"></div>
-                  <button id="edit-add-grant" type="button" class="secondary" style="margin-top:.5rem;">Agregar permiso</button>
+                  <button id="edit-add-grant" type="button" class="secondary" style="margin-top:.5rem;">Agregar perfil</button>
                 </fieldset>
                 <div class="toolbar">
                   <button type="submit">Guardar cambios</button>
@@ -1099,10 +1098,10 @@
           <h2 id="admin-governance-heading">Gobierno y transferencia de administración principal</h2>
           <p id="governance-owner-summary" class="meta-note"></p>
           <p id="governance-custody-notice" class="notice warn">
-            Distinción importante: Delegar o transferir el rol de Propietario / Administrador principal en SIAC modifica únicamente la administración funcional de la plataforma. Esta acción NO transfiere la propiedad técnica ni la custodia de Google Cloud, Google Apps Script, Google Sheets ni Google Drive.
+            Distinción importante: Transferir el perfil de Superadministrador en SIAC modifica únicamente la administración funcional de la plataforma. Esta acción NO transfiere la propiedad técnica ni la custodia de Google Cloud, Google Apps Script, Google Sheets ni Google Drive.
           </p>
           <p id="governance-non-owner-note" class="muted" hidden>
-            Solo el Propietario / Administrador principal actual puede delegar o retirar el rol de Administrador institucional e iniciar o cancelar la transferencia de administración principal.
+            Solo el Superadministrador actual puede otorgar o retirar el perfil de Gestor de Planeación e iniciar o cancelar la transferencia de administración principal.
           </p>
           <form id="owner-transfer-propose-form" autocomplete="off" hidden>
             <div class="form-grid">
@@ -1113,7 +1112,7 @@
               <div>
                 <label for="transfer-prior-mode">Rol posterior del propietario saliente</label>
                 <select id="transfer-prior-mode" name="priorAdminMode" required>
-                  <option value="keep_admin">Conservar rol de Administrador institucional</option>
+                  <option value="keep_admin">Conservar perfil de Gestor de Planeación</option>
                   <option value="demote_none">Retirar privilegios de administración</option>
                 </select>
               </div>
@@ -1416,7 +1415,7 @@
             <h2 id="approvals-config-heading">Aprobadores autorizados de Planeación</h2>
             <p id="approvers-summary-note" class="meta-note"></p>
             <p id="approvals-non-owner-note" class="muted" hidden>
-              Solo el Propietario / Administrador principal puede designar o modificar la lista de aprobadores autorizados.
+              Solo el Superadministrador puede designar o modificar la lista de aprobadores autorizados.
             </p>
             <form id="approvers-config-form" autocomplete="off" hidden>
               <fieldset style="margin-top:.65rem; border:1px solid var(--line); padding:.65rem;">

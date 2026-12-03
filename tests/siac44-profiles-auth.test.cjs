@@ -406,7 +406,7 @@ test('4.4 Perfiles acumulativos: Consultor, Autor (lectura global + edición asi
     programId: psiId, macrostructureId: 'alta-2025', title: 'Informe Psi 4.4', period: '2026-2', reportYear: 2026,
   }, founder.token);
 
-  // Invitar Consultor (solo lectura en Psicología), Autor (perfil acumulativo), Gestor solo asignación y Gestor solo revisión
+  // Las configuraciones anteriores del Gestor conservan el perfil de Planeación.
   const consInv = h.rpcOk('siac43UserInvite', {
     requestId: 'p44-cons', email: 'consultor.psi@gmail.com', fullName: 'Consultora Psi', areaId: 'PLA',
     grants: [{ role: 'consultor', programId: psiId, reportId: rPsi.id }],
@@ -424,7 +424,7 @@ test('4.4 Perfiles acumulativos: Consultor, Autor (lectura global + edición asi
     grants: [{ role: 'gestor_planeacion', capabilities: ['review'] }],
   }, founder.token);
 
-  // Gestor NO puede asignar superadministrador ni crear otro gestor delegado sin ser superadministrador
+  // El Gestor puede invitar a otro gestor. La propiedad institucional sigue protegida.
   const gestorAssignToken = h.loginDirect('gestor.asigna@gmail.com', 'sub-g-assign').session;
   const gestorRevToken = h.loginDirect('gestor.revisa@gmail.com', 'sub-g-rev').session;
   const consToken = h.loginDirect('consultor.psi@gmail.com', 'sub-cons').session;
@@ -433,8 +433,17 @@ test('4.4 Perfiles acumulativos: Consultor, Autor (lectura global + edición asi
     requestId: 'g-esc-super', email: 'otro.super@ucc.edu.co', fullName: 'No', areaId: 'PLA',
     grants: [{ role: 'superadministrador' }],
   }, gestorAssignToken).ok, false);
+  assert.equal(h.rpc('siac43UserInvite', {
+    requestId: 'g-invita-gestor', email: 'otro.gestor@ucc.edu.co', fullName: 'Otro Gestor', areaId: 'PLA',
+    grants: [{ role: 'gestor_planeacion' }],
+  }, gestorRevToken).ok, true);
+  assert.equal(h.rpcOk('siac43MyWorkspace', { includeBundle: true }, gestorRevToken).profile.isAdmin, true);
 
   // Activar rIng usando gestor de asignación como coordinador y gestor de revisión como revisor elegible
+  const workflowBeforeActivation = h.rpcOk('workflowGet', { reportId: rIng.id }, gestorAssignToken);
+  assert.equal(workflowBeforeActivation.canConfigureReviewer, true);
+  assert.equal(workflowBeforeActivation.canActivate, true);
+  assert.ok(workflowBeforeActivation.reviewerCandidates.some(c => c.id === gestorRevInv.principalId));
   const wf = h.rpcOk('workflowActivate', {
     reportId: rIng.id, reviewerId: gestorRevInv.principalId, operationId: uuid(101),
   }, gestorAssignToken);
@@ -447,14 +456,6 @@ test('4.4 Perfiles acumulativos: Consultor, Autor (lectura global + edición asi
       { sectionId: 'p959', leaderId: founder.principalId, supportIds: [], dueDate: '2027-04-11', areaId: 'PLA', aspectIds: ['ASP-53'] },
     ],
   }, gestorAssignToken);
-
-  // Gestor solo 'review' NO puede asignar
-  assert.equal(h.rpc('siac43AssignMatrix', {
-    reportId: rIng.id, editionId: wf.editionId, expectedRevision: assignRes.revision, operationId: uuid(103),
-    assignments: [
-      { sectionId: 'p868', leaderId: autInv.principalId, supportIds: [], dueDate: '2027-04-12', areaId: 'D ING', aspectIds: ['ASP-01'] },
-    ],
-  }, gestorRevToken).ok, false);
 
   // Consultor solo lee Psicología (incluso borrador), NO Ingeniería ni puede editar
   const wsCons = h.rpcOk('siac43MyWorkspace', { includeBundle: true }, consToken);
@@ -509,15 +510,11 @@ test('4.4 Perfiles acumulativos: Consultor, Autor (lectura global + edición asi
     sectionId: 'p959', revision: 1, content: 'No asignada al autor',
   }, autToken).ok, false);
 
-  // Gestor solo 'assign' NO puede aprobar p868; Gestor con 'review' SÍ puede aprobar p868
-  assert.equal(h.rpc('siac43SectionDecision', {
+  // Un Gestor puede decidir sobre el envío de otro autor.
+  const appRev = h.rpcOk('siac43SectionDecision', {
     reportId: rIng.id, editionId: wf.editionId, expectedRevision: subAut.revision, operationId: uuid(108),
     sectionId: 'p868', status: 'aprobado', observation: '',
-  }, gestorAssignToken).ok, false);
-  const appRev = h.rpcOk('siac43SectionDecision', {
-    reportId: rIng.id, editionId: wf.editionId, expectedRevision: subAut.revision, operationId: uuid(109),
-    sectionId: 'p868', status: 'aprobado', observation: '',
-  }, gestorRevToken);
+  }, gestorAssignToken);
   assert.equal(appRev.status, 'aprobado');
 
   // Superadministrador conserva acceso global pero NO puede autoaprobar su propia sección (p959)

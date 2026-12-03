@@ -650,7 +650,7 @@ test('1) founderBootstrap: requiere FOUNDER_EMAIL, rechaza USER_DEPLOYING sin bo
   const ws = h.rpcOk('siac43MyWorkspace', {}, sess.session);
   assert.equal(ws.profile.isAdmin, true);
   assert.equal(ws.profile.isOwnerAdmin, true);
-  assert.ok(ws.profile.roles.includes('owner_admin'));
+  assert.ok(ws.profile.roles.includes('superadministrador'));
 
   const users = h.rpcOk('siac43UsersList', {}, sess.session);
   assert.equal(users.isOwnerAdmin, true);
@@ -659,7 +659,7 @@ test('1) founderBootstrap: requiere FOUNDER_EMAIL, rechaza USER_DEPLOYING sin bo
   assert.equal(founderRow.status, 'bound');
   assert.equal(founderRow.isOwnerAdmin, true);
   assert.equal(founderRow.isAdmin, true);
-  assert.deepEqual(founderRow.grants, [{ role: 'owner_admin' }]);
+  assert.deepEqual(founderRow.grants, [{ role: 'superadministrador' }]);
 });
 
 test('2) migrateFounder sobre libro SIAC 4.2 existente con siac44.planeacion.demo@gmail.com: preserva Planeación Demo intacta e inserta/promueve fundador sin duplicar', () => {
@@ -1047,7 +1047,8 @@ test('4) Transferencia segura en 2 pasos (Propose -> Cancel / Accept con keep_ad
   const wsPlaneacionDemoDemoted = h.rpcOk('siac43MyWorkspace', {}, planeacionDemoFinal.session);
   assert.equal(wsPlaneacionDemoDemoted.profile.isOwnerAdmin, false);
   assert.equal(wsPlaneacionDemoDemoted.profile.isAdmin, false);
-  assert.ok(wsPlaneacionDemoDemoted.profile.roles.includes('coordination'), 'Grants no-admin deben conservarse');
+  assert.ok(wsPlaneacionDemoDemoted.profile.roles.includes('gestor_planeacion'));
+  assert.equal(wsPlaneacionDemoDemoted.profile.scopeCapabilities.coordinate, true, 'El acceso al programa se conserva');
 
   const audit = h.rpcOk('siac43UserAudit', {}, founderFinal.session);
   const actions = audit.items.map(it => it.action);
@@ -1497,7 +1498,7 @@ test('7) Auto-actualización de permisos (siac43UserUpdate) rota sesión atómic
 
   const wsSelfRotated = h.rpcOk('siac43MyWorkspace', {}, selfUpd.nextSession);
   assert.equal(wsSelfRotated.profile.isOwnerAdmin, true);
-  assert.ok(wsSelfRotated.profile.roles.includes('coordination'));
+  assert.equal(wsSelfRotated.profile.scopeCapabilities.coordinate, true);
 
   // b) editorRecoverOwner sobre fundador pendiente (sin identity.sub) limpia intendedGrants/admission y restore rechaza sin sub
   const h2 = createGovernanceHarness();
