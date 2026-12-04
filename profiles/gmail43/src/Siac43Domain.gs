@@ -2288,13 +2288,12 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
     const canUsersGlobal = siac44HasCap_(principal, 'users');
     const canProgramsGlobal = siac44HasCap_(principal, 'programs');
     if (scope === 'programs' && (!isAdmin || (!canProgramsGlobal && !canUsersGlobal))) siacNotFound_();
-    const hasAutorProfile = principal.active === true && (principal.grants ?? []).some(g => g?.role === 'autor');
     const canCreateAnyReport = canReportsGlobal ||
       [...state.programs.values()].some(prog => prog.archived !== true && siacGmailGrant_(principal, 'coordination', prog.id)) ||
       (principal.grants ?? []).some(g => g?.role === 'coordination');
     const coordinationProgramIds = new Set();
-    const allowedProgramIds = (isAdmin || hasAutorProfile) ? null : new Set();
-    if (!isAdmin && !hasAutorProfile) {
+    const allowedProgramIds = isAdmin ? null : new Set();
+    if (allowedProgramIds) {
       if (principal.active === true) {
         for (const grant of (principal.grants ?? [])) {
           if (!grant || !grant.programId) continue;
@@ -2326,7 +2325,7 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
         if (hasAccessCandidate) allowedProgramIds.add(entry.report.programId);
       }
     }
-    const catalog = siac43CatalogPayload_(text, state, isAdmin || hasAutorProfile, {
+    const catalog = siac43CatalogPayload_(text, state, isAdmin, {
       allowedProgramIds,
       canCreateAnyReport,
       coordinationProgramIds,
@@ -2414,7 +2413,7 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
       // The workspace walks the current sections below. A grant to a previous
       // frozen edition must never open the current correction draft.
       const frozenEd = edition?.snapshot && !editableReport ? edition : null;
-      const fullReportAccess = isAdmin || hasAutorProfile ||
+      const fullReportAccess = canAssignGlobal || canReportsGlobal || canReviewGlobal ||
         siacGmailGrant_(principal, 'coordination', progId, repId) ||
         siacGmailGrant_(principal, 'consultor', progId, repId) ||
         Boolean(isReviewer && frozenEd && siacGmailMayDecide_(entry, frozenEd, principal)) ||
@@ -2804,7 +2803,7 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
       const isProgCoord = siacGmailGrant_(principal, 'coordination', prog.id);
       const canCreateReport = canReportsGlobal || isProgCoord;
       const hasAccessibleReport = accessibleProgramIds.has(prog.id);
-      if (!isAdmin && !hasAutorProfile && !isProgCoord && !hasAccessibleReport) continue;
+      if (!isAdmin && !isProgCoord && !hasAccessibleReport) continue;
       institutionalPrograms.push({
         id: prog.id,
         name: prog.name,

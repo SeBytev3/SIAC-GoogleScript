@@ -2038,8 +2038,7 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
   return siac42HierarchyScope_(entry, p, edition, { frozen, fullRole });`,
         `      siacGmailMayApprove_(entry, edition, p, reportRef) ? 'approver' :
     ((frozen && siacGmailApproved_(edition) && siacGmailForReport_(entry, p, 'reader', undefined, reportRef)) ||
-      siacGmailForReport_(entry, p, 'consultor', undefined, reportRef) ||
-      (p?.active === true && Array.isArray(p.grants) && p.grants.some(g => g?.role === 'autor'))) ? 'reader' : null;
+      siacGmailForReport_(entry, p, 'consultor', undefined, reportRef)) ? 'reader' : null;
   return siac42HierarchyScope_(entry, p, edition, { frozen, fullRole, reportRef });`],
       ['may-approve-ref-port', `function siacGmailMayApprove_(entry, edition, p) {
   return siacGmailForReport_(entry, p, 'approver') && siacGmailMayDecide_(entry, edition, p) &&`,
@@ -2175,7 +2174,6 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
   }
   return siac42HierarchyGrants_(report, principal, fullRole).some(grant =>`,
         `    case 'reader':
-      if (principal.grants.some(g => g?.role === 'autor')) return 'reader';
       if (siac42HierarchyGrants_(report, principal, 'consultor', reportRef).some(g => g.sectionId === undefined)) return 'reader';
       if (!frozen || !['Aprobado', 'Consolidado'].includes(edition.state)) return null;
       break;
@@ -2290,11 +2288,27 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
   };
   const writable = editable ? [...scope.sectionIds].filter(id => !isSectionLocked(id) && siacGmailAuthor_(entry, p, entry.sections.get(id))) : [];
   const evidenceWritable = canAssign ? [...scope.sectionIds].filter(id => !isSectionLocked(id)) : writable;`],
+      ['author-index-context', '  const placements = [...source.sections.values()].filter(section => sectionIds.has(section.id));',
+        `  const indexIds = new Set(sectionIds);
+  if (scope.requestedSectionId === undefined && !scope.fullRole &&
+      siac42HierarchyGrants_(entry.report, principal, 'author').length) {
+    for (const id of sectionIds) {
+      for (const ancestorId of siac42HierarchyPath_(entry.report, source.sections, id)?.keys() ?? []) {
+        indexIds.add(ancestorId);
+      }
+    }
+  }
+  const placements = [...source.sections.values()].filter(section => indexIds.has(section.id));`],
       ['effective-deadline-dto', '  const sections = placements.map(section => {',
         `  const deadlineToday = siac43BogotaDate_();
   const sections = placements.map(section => {
+    if (!sectionIds.has(section.id)) {
+      return { id: section.id, title: text(section.title), parentId: section.parentId, contextOnly: true };
+    }
     const deadline = !scope.frozen
       ? siac43EffectiveSectionDeadline_(entry, section.id, deadlineToday) : null;`],
+      ['author-index-parent', 'parentId: sectionIds.has(parentId) ? parentId : null,',
+        'parentId: indexIds.has(parentId) ? parentId : null,'],
       ['live-section-review-status', '      content: text(content), dueDate, ...(guidance === undefined ? {} : { guidance: text(guidance) }),',
         `      content: text(content), dueDate, ...(guidance === undefined ? {} : { guidance: text(guidance) }),
       ...(!scope.frozen ? {

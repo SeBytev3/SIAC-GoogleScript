@@ -3526,7 +3526,7 @@
     renderSectionList();
 
     const targetId = options.targetSectionId || (options.keepSection && currentSectionId);
-    const sections = report.sections || [];
+    const sections = (report.sections || []).filter(section => !section.contextOnly);
     if (targetId && sections.some(s => s.id === targetId)) {
       selectSection(targetId, true);
     } else if (sections.length) {
@@ -3551,6 +3551,11 @@
       visibleCount++;
       const li = add(listHost, 'li');
       li.className = 'depth-' + (depths.get(sec.id) || 0);
+      if (sec.contextOnly) {
+        visibleCount--;
+        add(li, 'span', sec.title).className = 'context-section-title';
+        continue;
+      }
       const btn = add(li, 'button');
       btn.type = 'button';
       btn.dataset.sectionId = sec.id;
@@ -3570,7 +3575,7 @@
         if (ev.detail === 0) $('section-title').focus();
       });
     }
-    $('section-count').textContent = visibleCount + ' de ' + sections.length + ' secciones';
+    $('section-count').textContent = visibleCount + ' de ' + sections.filter(sec => !sec.contextOnly).length + ' secciones';
     $('no-sections').hidden = visibleCount > 0;
   }
 
