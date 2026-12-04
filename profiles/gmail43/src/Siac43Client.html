@@ -250,6 +250,7 @@
   const reportRefreshes = new Map();
   let reviewQueueRead = null;
   let reportRevisionRead = null;
+  let backgroundRefresh = null;
   let workspaceRenderPending = false;
   let matrixRenderPending = false;
   let adminRenderPending = false;
@@ -787,6 +788,7 @@
     reportRefreshes.clear();
     reviewQueueRead = null;
     reportRevisionRead = null;
+    backgroundRefresh = null;
     workspaceRenderPending = false;
     programGovernance = null;
     adminAudit = [];
@@ -1593,7 +1595,7 @@
         !(workspace?.profile?.capabilities?.review || workspace?.profile?.scopeCapabilities?.review)) return;
     const request = rpc('siac43MyWorkspace', { scope: 'review' });
     reviewQueueRead = request;
-    request.then(result => {
+    return request.then(result => {
       if (wsData !== workspace || reviewQueueRead !== request) return;
       if (reportRefreshes.size) return;
       const queue = workspace.reviewQueue || [];
@@ -1630,7 +1632,7 @@
           inFlightKeys.size || isDirty() || $('confirm-dialog').open) return;
       if (latest.source !== view.source || latest.editionId !== view.editionId || latest.revision !== view.revision) {
         await loadReport(reportId, '', { silent: true, keepSection: true, deferredNavigation: navigation });
-        refreshReviewQueue();
+        await refreshReviewQueue();
       }
     } catch (_) {
       // Keep the current report usable if the background read fails.
@@ -1639,18 +1641,23 @@
     }
   }
 
-  window.addEventListener('focus', () => {
-    if (activeTab === 'workspace' || activeTab === 'reports') refreshReviewQueue();
-    refreshOpenReportStatus();
-    refreshNotifications();
-  });
+  async function refreshVisibleSession() {
+    const canRead = () => !document.hidden && document.hasFocus() && wsData && session &&
+      Date.now() < session.expiresAt && !inFlightKeys.size;
+    if (backgroundRefresh || !canRead()) return;
+    const readSession = session;
+    backgroundRefresh = readSession;
+    try {
+      if (activeTab === 'workspace') await refreshReviewQueue();
+      else if (activeTab === 'reports') await refreshOpenReportStatus();
+      if (session === readSession && canRead()) await refreshNotifications();
+    } finally {
+      if (backgroundRefresh === readSession) backgroundRefresh = null;
+    }
+  }
 
-  window.setInterval(() => {
-    if (document.hidden || !session || Date.now() >= session.expiresAt) return;
-    if (activeTab === 'workspace') refreshReviewQueue();
-    else if (activeTab === 'reports') refreshOpenReportStatus();
-    refreshNotifications();
-  }, 30000);
+  window.addEventListener('focus', refreshVisibleSession);
+  window.setInterval(refreshVisibleSession, 30000);
 
   async function refreshReportList(scope = 'reports') {
     if (!reportBundleSupported) return refreshAll();
