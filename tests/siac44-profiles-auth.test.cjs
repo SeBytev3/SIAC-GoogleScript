@@ -392,7 +392,7 @@ function createSiac44Harness(options = {}) {
   };
 }
 
-test('4.4 Perfiles acumulativos: Consultor, Autor (lectura global + edición asignada), Gestor separable y Superadministrador sin autoaprobación', () => {
+test('4.4 Perfiles acumulativos: Consultor, Autor (lectura y edición según sus asignaciones), Gestor separable y Superadministrador sin autoaprobación', () => {
   const h = createSiac44Harness();
   const founder = h.bootstrapFounder();
   h.rpcOk('syncPrograms', {}, founder.token);
@@ -488,12 +488,16 @@ test('4.4 Perfiles acumulativos: Consultor, Autor (lectura global + edición asi
   assert.equal(h.rpc('siac43MyWorkspace', {}, firstVerify.session).ok, false, 'sesión temporal previa debe quedar revocada');
   const autToken = changed.session;
 
-  // Autor lee TODOS los informes institucionales (Ing y Psi), pero solo edita su sección asignada (p868)
   const wsAut = h.rpcOk('siac43MyWorkspace', { includeBundle: true }, autToken);
-  assert.equal(wsAut.summary.programs.length, 2, 'Autor lee informes institucionales');
+  assert.deepEqual(plain(wsAut.summary.programs.map(item => item.reportId)), [rIng.id]);
   assert.ok(wsAut.myTasks.some(t => t.sectionId === 'p868'));
   assert.equal(wsAut.myTasks.some(t => t.sectionId === 'p959'), false);
-  assert.equal(h.rpc('workflowGet', { reportId: rPsi.id }, autToken).ok, true);
+  assert.equal(h.rpc('workflowGet', { reportId: rPsi.id }, autToken).ok, false);
+  const authorReport = h.rpcOk('getReport', { reportId: rIng.id }, autToken);
+  assert.ok(authorReport.sections.some(item => item.id === 'p868' && item.canEdit));
+  assert.ok(authorReport.sections.some(item => item.contextOnly));
+  assert.ok(authorReport.sections.filter(item => item.contextOnly).every(item => !Object.hasOwn(item, 'content')));
+  assert.ok(!authorReport.sections.some(item => item.id === 'p959'));
 
   // Autor edita y envía p868 a revisión; NO puede editar p959 ni aprobar p868
   const saveAut = h.rpcOk('saveContent', {
