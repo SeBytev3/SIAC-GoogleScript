@@ -113,16 +113,24 @@ function patchEntries() {
     return HtmlService.createHtmlOutput(
       '<!doctype html><html lang="es"><meta charset="utf-8"><title>SIAC — Universidad Cooperativa de Colombia</title>' +
       '<main style="font-family:Trebuchet MS,Calibri,sans-serif;max-width:480px;margin:2rem auto;padding:1.25rem;color:#1d2730">' +
-      '<p>Autenticación completada. Regresando a SIAC...</p>' +
+      '<p id="siac-handoff-status" role="status">Autenticación completada. Regresando a SIAC…</p>' +
       '<div id="siac-handoff-fallback" hidden>' +
-      '<p>Si la ventana no se cierra automáticamente, copie este código de confirmación en la pestaña inicial de SIAC:</p>' +
+      '<p>Si SIAC sigue esperando la confirmación, copie este código en la pestaña inicial:</p>' +
       \`<code id="siac-gmail-handoff">\${handoff}</code></div></main>\` +
       '<script>(function(){' +
       \`var payload={type:'siac-handoff',attemptId:'\${attemptId}',handoff:'\${handoff}'};\` +
-      'try{if(window.opener&&!window.opener.closed){window.opener.postMessage(payload,window.location.origin);}}catch(_){}' +
-      'try{if(typeof BroadcastChannel==="function"){var ch=new BroadcastChannel("siac-oidc-"+payload.attemptId);ch.postMessage(payload);ch.close();}}catch(_){}' +
-      'try{window.close();}catch(_){}' +
-      'setTimeout(function(){var fb=document.getElementById("siac-handoff-fallback");if(fb)fb.hidden=false;},window.opener?2200:2050);' +
+      'var acknowledged=false;var channel;' +
+      'function accept(data){if(!data||data.type!=="siac-handoff-received"||data.attemptId!==payload.attemptId)return;' +
+      'acknowledged=true;if(channel)channel.close();document.getElementById("siac-handoff-fallback").hidden=true;' +
+      'document.getElementById("siac-gmail-handoff").textContent="";' +
+      'document.getElementById("siac-handoff-status").textContent="Confirmación enviada. Puede cerrar esta ventana y continuar en SIAC.";' +
+      'try{window.top.close();}catch(_){}' +
+      '}' +
+      'window.addEventListener("message",function(event){if(event.origin===window.location.origin)accept(event.data);});' +
+      'try{var opener=window.top.opener;if(opener&&!opener.closed)opener.postMessage(payload,window.location.origin);}catch(_){}' +
+      'try{if(typeof BroadcastChannel==="function"){channel=new BroadcastChannel("siac-oidc-"+payload.attemptId);' +
+      'channel.onmessage=function(event){accept(event.data);};channel.postMessage(payload);}}catch(_){}' +
+      'setTimeout(function(){if(!acknowledged)document.getElementById("siac-handoff-fallback").hidden=false;},2500);' +
       '})();</script></html>');`],
       ['auth-begin-optional-code', `function authBegin(input) {
   return siacGmailBrowserAuth_(auth => {

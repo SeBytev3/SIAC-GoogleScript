@@ -107,3 +107,29 @@ test('los permisos antiguos conservan su referencia y dan las capacidades del pe
   assert.equal(context.siac44HasCap_(delegated, 'users'), true);
   assert.equal(context.siac43IsOwnerAdmin_(delegated, { ownerAdminId: 'titular' }), false);
 });
+
+test('Google confirma la recepción y cierra la ventana emergente antes de cargar el espacio', async () => {
+  const actions = [];
+  const node = { disabled: false };
+  const attemptId = 'A'.repeat(43);
+  const context = {
+    authAttempt: {
+      id: attemptId, proof: 'proof', gen: 1,
+      popup: { close() { actions.push('close'); } },
+      channel: { postMessage(message) { actions.push(message.type + ':' + message.attemptId); } },
+    },
+    authGen: 1, authBusy: false, session: null,
+    $: () => node,
+    clearAttempt() { actions.push('cleanup'); },
+    setStatus() {},
+    bridge: async () => {
+      actions.push('redeem');
+      return { session: 'session', expiresAt: 1 };
+    },
+    startEstablishedSession: async () => { actions.push('workspace'); },
+  };
+  vm.runInNewContext(client.slice(client.indexOf('  async function completeHandoff('),
+    client.indexOf('  function prepareGooglePopup(')), context);
+  await context.completeHandoff(context.authAttempt, 'handoff');
+  assert.deepEqual(actions, ['siac-handoff-received:' + attemptId, 'close', 'cleanup', 'redeem', 'workspace']);
+});

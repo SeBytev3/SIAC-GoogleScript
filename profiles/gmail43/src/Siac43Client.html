@@ -972,6 +972,10 @@
     const attemptId = attempt.id;
     const proof = attempt.proof;
     const gen = attempt.gen;
+    const acknowledged = { type: 'siac-handoff-received', attemptId };
+    try { attempt.channel?.postMessage(acknowledged); } catch (_) {}
+    try { attempt.callbackWindow?.postMessage(acknowledged, window.location.origin); } catch (_) {}
+    try { attempt.popup?.close(); } catch (_) {}
     clearAttempt();
     authBusy = true;
     $('google-signin-btn').disabled = true;
@@ -1056,6 +1060,7 @@
         id: attemptId,
         proof,
         gen,
+        popup,
         channel: null,
         onMessage: null,
         timer: setTimeout(() => {
@@ -1074,14 +1079,15 @@
         }, 2500),
       };
 
-      const acceptPayload = data => {
+      const acceptPayload = (data, callbackWindow) => {
         if (!data || data.type !== 'siac-handoff' || data.attemptId !== attemptId || !value32(data.handoff)) return;
+        attempt.callbackWindow = callbackWindow;
         completeHandoff(attempt, data.handoff);
       };
 
       attempt.onMessage = ev => {
         if (ev.origin !== window.location.origin) return;
-        acceptPayload(ev.data);
+        acceptPayload(ev.data, ev.source);
       };
       window.addEventListener('message', attempt.onMessage);
 
