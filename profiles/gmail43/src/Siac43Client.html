@@ -3649,6 +3649,7 @@
       if (reportWriteNeedsRecheck()) editNote = 'Actualice el informe para verificar si puede volver a editar esta sección.';
       else if (effStatus === 'en_revision') editNote = 'En revisión — edición bloqueada hasta que sea devuelta.';
       else if (effStatus === 'aprobado') editNote = 'Aprobada — solo lectura.';
+      else if (sec.deadline?.overdue && sec.assignedToMe) editNote = 'Plazo vencido. Solicite una ampliación para volver a editar.';
       else editNote = 'Solo lectura para su perfil o estado actual.';
     }
     $('edit-note').textContent = editNote;
@@ -3688,7 +3689,7 @@
     renderMatrixSyncBox(sec, canEdit);
     renderMaterialsBox(sec, canEdit && sec.canEditMaterials);
     renderWordChartsBox(sec, flow, canEdit, isSectionLocked);
-    renderDeadlinesBox(sec, flow, canEdit, isSectionLocked);
+    renderDeadlinesBox(sec, flow, isSectionLocked);
     renderEvidenceBox(sec, flow, isSectionLocked);
   }
 
@@ -4330,19 +4331,20 @@
     });
   }
 
-  function renderDeadlinesBox(sec, flow, canEdit, isSectionLocked) {
+  function renderDeadlinesBox(sec, flow, isSectionLocked) {
     const details = $('section-deadlines');
     const body = $('section-deadlines-body');
     body.replaceChildren();
-    const directAuthor = Boolean(sec.canDirectEdit ?? sec.canEdit);
+    const deadlineTarget = sec.deadline?.sectionId || sec.id;
+    const assignedAuthor = Boolean(sec.assignedToMe ?? sec.canDirectEdit ?? sec.canEdit);
     const lockedScope = Boolean(isSectionLocked && hasLockedAuthorOrCoordScope(sec, flow));
-    if (!flow.active || flow.source !== 'live' || !flow.editionId || (!directAuthor && !flow.canAssign && !lockedScope)) {
+    if (!flow.active || flow.source !== 'live' || !flow.editionId || (!assignedAuthor && !flow.canAssign && !lockedScope)) {
       details.hidden = true;
       return;
     }
     details.hidden = false;
+    if (sec.deadline?.overdue || isSectionLocked) details.open = true;
     if (isSectionLocked) {
-      details.open = true;
       const lockNote = add(body, 'p', 'Bloqueado para edición mientras la sección esté en revisión o aprobada.');
       lockNote.id = 'deadlines-lock-note';
       lockNote.className = 'notice warn';
@@ -4361,12 +4363,14 @@
           programId: currentReport.report.programId,
           reportId: currentReportId,
           editionId: flow.editionId,
-          sectionId: sec.id,
+          sectionId: deadlineTarget,
         }),
         onSuccess: res => {
           out.replaceChildren();
           add(out, 'p', res.dueDate ? ('Fecha límite vigente: ' + res.dueDate) : 'Sin fecha límite registrada.');
-          if (!isSectionLocked && canEdit && res.assignmentId && res.dueDate) {
+          const pending = res.requests?.find(request => request.status === 'pending' && request.actionable);
+          if (pending) add(out, 'p', 'Ampliación pendiente para el ' + pending.newDueDate + '.');
+          if (assignedAuthor && !pending && res.assignmentId && res.dueDate) {
             const reqForm = add(out, 'form');
             const newDate = add(add(reqForm, 'label', 'Nueva fecha solicitada'), 'input');
             newDate.type = 'date';
@@ -4389,7 +4393,7 @@
                   programId: currentReport.report.programId,
                   reportId: currentReportId,
                   editionId: flow.editionId,
-                  sectionId: sec.id,
+                  sectionId: deadlineTarget,
                   operationId: opId,
                   expectedRevision: res.revision,
                   expectedAssignmentId: res.assignmentId,

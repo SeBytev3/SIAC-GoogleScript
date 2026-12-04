@@ -211,6 +211,22 @@ function siac43RegistryWithAliases_(state, registry) {
   return { ...registry, principals: nextPrincipals };
 }
 
+function siac43EffectiveSectionDeadline_(entry, sectionId, today) {
+  const path = siac42HierarchyPath_(entry.report, entry.sections, sectionId);
+  for (const section of path?.values() ?? []) {
+    if (!siacWorkflowAssignees_(section).length) continue;
+    if (!section.dueDate) return null;
+    return { sectionId: section.id, overdue: section.dueDate < today };
+  }
+  return null;
+}
+
+function siac43RequireOpenDeadline_(entry, sectionId, today = siac43BogotaDate_()) {
+  if (siac43EffectiveSectionDeadline_(entry, sectionId, today)?.overdue) {
+    siacFail_('CONFLICT', 'El plazo de la sección venció. Solicite una ampliación para volver a editar.');
+  }
+}
+
 function siac43RequireSectionWritable_(entry, sectionId) {
   const status = entry?.workflow?.sectionStatuses?.get(sectionId)?.status;
   if (status === 'en_revision' || status === 'aprobado') {
@@ -5272,6 +5288,11 @@ function siac43MutateReportRpc_(runtime, action, payload, token) {
       return prior.receipt;
     }
 
+    if (action === 'siac43SectionDecision' && actorRole === 'contributor') {
+      siac43RequireOpenDeadline_(entry, normalizedInput.sectionId);
+    } else if (action === 'siac43SyncMatrixToReport') {
+      siac43RequireOpenDeadline_(entry, normalizedInput.targetSectionId);
+    }
     siacRequireEventCapacity_(events, runtime.config.eventCapacity);
     const contextId = Utilities.getUuid();
     if (state.eventIds.has(contextId)) siacFail_('CONFLICT', 'Colisión en el identificador del evento.');
