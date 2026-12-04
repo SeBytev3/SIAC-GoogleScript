@@ -3566,7 +3566,10 @@
       btn.type = 'button';
       btn.dataset.sectionId = sec.id;
       if (sec.id === currentSectionId) btn.setAttribute('aria-current', 'true');
-      add(btn, 'span', sec.title);
+      const title = add(btn, 'span', sec.title);
+      if (sec.responsibility?.inherited && sec.responsibility.names.length) {
+        add(title, 'small', 'Responsables heredados: ' + sec.responsibility.names.join(', ')).className = 'muted section-responsibility';
+      }
       const effStatus = sectionEffectiveStatus(sec);
       const badge = add(btn, 'span', STATUS_LABELS[effStatus] || 'Sin estado disponible');
       badge.className = 'status-badge' + (effStatus ? ' status-' + effStatus : '');
@@ -3625,7 +3628,10 @@
     if (stInfo && stInfo.matrixAspectIds && stInfo.matrixAspectIds.length) {
       stateParts.push('Aspectos: ' + stInfo.matrixAspectIds.join(', '));
     }
-    if (!fixed && sec.assignees && sec.assignees.length) {
+    if (!fixed && sec.responsibility?.names.length) {
+      const label = sec.responsibility.inherited ? 'Responsables heredados: ' : 'Responsables: ';
+      stateParts.push(label + sec.responsibility.names.join(', '));
+    } else if (!fixed && sec.assignees?.length) {
       stateParts.push('Responsables: ' + sec.assignees.map(a => actorLabel(a.fullName, a.email)).join(', '));
     }
     const assignStateEl = $('assignment-state');

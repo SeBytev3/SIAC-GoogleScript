@@ -2309,12 +2309,20 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
   const placements = [...source.sections.values()].filter(section => indexIds.has(section.id));`],
       ['effective-deadline-dto', '  const sections = placements.map(section => {',
         `  const deadlineToday = siac43BogotaDate_();
+  const people = new Map([...registry.principals.values()].map(person => [person.journalActorKey, person]));
   const sections = placements.map(section => {
     if (!sectionIds.has(section.id)) {
       return { id: section.id, title: text(section.title), parentId: section.parentId, contextOnly: true };
     }
-    const deadline = !scope.frozen
-      ? siac43EffectiveSectionDeadline_(entry, section.id, deadlineToday) : null;`],
+    const assignment = scope.frozen ? null : siac43AssignmentSource_(entry, section.id);
+    const deadline = assignment ? siac43EffectiveSectionDeadline_(entry, section.id, deadlineToday, assignment) : null;
+    const responsibility = assignment ? {
+      inherited: assignment.id !== section.id,
+      names: siacWorkflowAssignees_(assignment).map(key => {
+        const person = people.get(key);
+        return person ? text(person.fullName || person.name || person.email) : '';
+      }).filter(Boolean),
+    } : null;`],
       ['author-index-parent', 'parentId: sectionIds.has(parentId) ? parentId : null,',
         'parentId: indexIds.has(parentId) ? parentId : null,'],
       ['live-section-review-status', '      content: text(content), dueDate, ...(guidance === undefined ? {} : { guidance: text(guidance) }),',
@@ -2328,7 +2336,7 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
       } : {}),`],
       ['assigned-to-me-dto',
         '      canEdit: mayEdit, canDirectEdit: Boolean(mayEdit && siacGmailForReport_(entry, principal, \'author\', id) && siacWorkflowAssignees_(entry.sections.get(id)).includes(principal.journalActorKey)), canEditMaterials, ...(mayEdit || capabilities.canAssign ? { revision } : {}),',
-        '      canEdit: mayEdit, canDirectEdit: Boolean(mayEdit && siacGmailForReport_(entry, principal, \'author\', id) && siacWorkflowAssignees_(entry.sections.get(id)).includes(principal.journalActorKey)), assignedToMe: Boolean(siac42HierarchyAuthor_(entry, principal, id)), ...(deadline ? { deadline } : {}), canEditMaterials, ...(mayEdit || capabilities.canAssign ? { revision } : {}),'],
+        '      canEdit: mayEdit, canDirectEdit: Boolean(mayEdit && siacGmailForReport_(entry, principal, \'author\', id) && siacWorkflowAssignees_(entry.sections.get(id)).includes(principal.journalActorKey)), assignedToMe: Boolean(siac42HierarchyAuthor_(entry, principal, id)), ...(deadline ? { deadline } : {}), ...(responsibility ? { responsibility } : {}), canEditMaterials, ...(mayEdit || capabilities.canAssign ? { revision } : {}),'],
     ]],
 
     ['Workflow.gs', [

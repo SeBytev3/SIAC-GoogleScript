@@ -211,14 +211,16 @@ function siac43RegistryWithAliases_(state, registry) {
   return { ...registry, principals: nextPrincipals };
 }
 
-function siac43EffectiveSectionDeadline_(entry, sectionId, today) {
+function siac43AssignmentSource_(entry, sectionId) {
   const path = siac42HierarchyPath_(entry.report, entry.sections, sectionId);
   for (const section of path?.values() ?? []) {
-    if (!siacWorkflowAssignees_(section).length) continue;
-    if (!section.dueDate) return null;
-    return { sectionId: section.id, overdue: section.dueDate < today };
+    if (siacWorkflowAssignees_(section).length) return section;
   }
   return null;
+}
+
+function siac43EffectiveSectionDeadline_(entry, sectionId, today, assignment = siac43AssignmentSource_(entry, sectionId)) {
+  return assignment?.dueDate ? { sectionId: assignment.id, overdue: assignment.dueDate < today } : null;
 }
 
 function siac43RequireOpenDeadline_(entry, sectionId, today = siac43BogotaDate_()) {

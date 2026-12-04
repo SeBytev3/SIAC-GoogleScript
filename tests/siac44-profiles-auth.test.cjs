@@ -494,7 +494,11 @@ test('4.4 Perfiles acumulativos: Consultor, Autor (lectura y edición según sus
   assert.equal(wsAut.myTasks.some(t => t.sectionId === 'p959'), false);
   assert.equal(h.rpc('workflowGet', { reportId: rPsi.id }, autToken).ok, false);
   const authorReport = h.rpcOk('getReport', { reportId: rIng.id }, autToken);
-  assert.ok(authorReport.sections.some(item => item.id === 'p868' && item.canEdit));
+  const assignedParent = authorReport.sections.find(item => item.id === 'p868');
+  assert.ok(assignedParent?.canEdit);
+  assert.deepEqual(plain(assignedParent.responsibility), { inherited: false, names: ['Autor Institucional'] });
+  const assignedChild = authorReport.sections.find(item => item.parentId === assignedParent.id);
+  assert.deepEqual(plain(assignedChild.responsibility), { inherited: true, names: ['Autor Institucional'] });
   assert.ok(authorReport.sections.some(item => item.contextOnly));
   assert.ok(authorReport.sections.filter(item => item.contextOnly).every(item => !Object.hasOwn(item, 'content')));
   assert.ok(!authorReport.sections.some(item => item.id === 'p959'));
