@@ -116,6 +116,17 @@ function siacGmailDomain_(request, config, work, { readOnly = false, eventId } =
       used = true;
       return callback(events, event => {
         if (!open || readOnly) siacGmailDeny_();
+        if (typeof siac43RequireOpenDeadline_ === 'function') {
+          const input = event.data?.command?.input;
+          if (event.action === 'saveContent' || event.action === 'saveMaterials') {
+            siac43RequireOpenDeadline_(access.entry, input.sectionId);
+          } else if (['evidenceLink', 'evidenceBlob', 'evidenceAttach'].includes(event.action)) {
+            const today = siac43BogotaDate_();
+            for (const sectionId of input.sectionIds) {
+              siac43RequireOpenDeadline_(access.entry, sectionId, today);
+            }
+          }
+        }
         append(event);
       });
     },

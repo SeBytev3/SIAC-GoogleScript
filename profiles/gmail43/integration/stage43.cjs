@@ -2282,15 +2282,22 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
       : [],`],
       ['exclude-locked-sections-from-scopes', `  const writable = editable ? [...scope.sectionIds].filter(id => siacGmailAuthor_(entry, p, entry.sections.get(id))) : [];
   const evidenceWritable = canAssign ? [...scope.sectionIds] : writable;`,
-        `  const isSectionLocked = id => {
+        `  const today = editable ? siac43BogotaDate_() : null;
+  const isSectionLocked = id => {
     const st = wf?.sectionStatuses?.get(id)?.status;
-    return st === 'en_revision' || st === 'aprobado';
+    return st === 'en_revision' || st === 'aprobado' ||
+      (today && siac43EffectiveSectionDeadline_(entry, id, today)?.overdue);
   };
   const writable = editable ? [...scope.sectionIds].filter(id => !isSectionLocked(id) && siacGmailAuthor_(entry, p, entry.sections.get(id))) : [];
   const evidenceWritable = canAssign ? [...scope.sectionIds].filter(id => !isSectionLocked(id)) : writable;`],
+      ['effective-deadline-dto', '  const sections = placements.map(section => {',
+        `  const deadlineToday = siac43BogotaDate_();
+  const sections = placements.map(section => {
+    const deadline = !scope.frozen
+      ? siac43EffectiveSectionDeadline_(entry, section.id, deadlineToday) : null;`],
       ['assigned-to-me-dto',
         '      canEdit: mayEdit, canDirectEdit: Boolean(mayEdit && siacGmailForReport_(entry, principal, \'author\', id) && siacWorkflowAssignees_(entry.sections.get(id)).includes(principal.journalActorKey)), canEditMaterials, ...(mayEdit || capabilities.canAssign ? { revision } : {}),',
-        '      canEdit: mayEdit, canDirectEdit: Boolean(mayEdit && siacGmailForReport_(entry, principal, \'author\', id) && siacWorkflowAssignees_(entry.sections.get(id)).includes(principal.journalActorKey)), assignedToMe: Boolean(siac42HierarchyAuthor_(entry, principal, id)), canEditMaterials, ...(mayEdit || capabilities.canAssign ? { revision } : {}),'],
+        '      canEdit: mayEdit, canDirectEdit: Boolean(mayEdit && siacGmailForReport_(entry, principal, \'author\', id) && siacWorkflowAssignees_(entry.sections.get(id)).includes(principal.journalActorKey)), assignedToMe: Boolean(siac42HierarchyAuthor_(entry, principal, id)), ...(deadline ? { deadline } : {}), canEditMaterials, ...(mayEdit || capabilities.canAssign ? { revision } : {}),'],
     ]],
 
     ['Workflow.gs', [
@@ -2339,7 +2346,8 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
     if (edition !== current || !siacWorkflowEditable_(edition)) {
       siacFail_('INVALID_STATE', 'La edición no admite cambios.');
     }
-    if (typeof siac43RequireSectionWritable_ === 'function') siac43RequireSectionWritable_(entry, payload.sectionId);`],
+    if (typeof siac43RequireSectionWritable_ === 'function') siac43RequireSectionWritable_(entry, payload.sectionId);
+    siac43RequireOpenDeadline_(entry, payload.sectionId);`],
       ['lock-word-confirm', `    const principal = checkSession();
     const state = siacReplay_(events);
     const entry = state.reports.get(payload.reportId);
@@ -2359,7 +2367,8 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
     if (edition !== current || !siacWorkflowEditable_(edition)) {
       siacFail_('INVALID_STATE', 'La edición no admite cambios.');
     }
-    if (typeof siac43RequireSectionWritable_ === 'function') siac43RequireSectionWritable_(entry, payload.sectionId);`],
+    if (typeof siac43RequireSectionWritable_ === 'function') siac43RequireSectionWritable_(entry, payload.sectionId);
+    siac43RequireOpenDeadline_(entry, payload.sectionId);`],
       ['lock-word-project', `  const edition = siacWorkflowCheckCurrent_(workflow, command);
   siacWorkflowRequireEditable_(edition);
   const key = siacWorkflowOperationKey_(actor, command);`, `  const edition = siacWorkflowCheckCurrent_(workflow, command);
@@ -2386,6 +2395,9 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
       siac43RequireSectionWritable_(entry, payload.sectionId);
       siac43RequireSectionWritable_(entry, payload.anchorId);
     }
+    const deadlineToday = siac43BogotaDate_();
+    siac43RequireOpenDeadline_(entry, payload.sectionId, deadlineToday);
+    siac43RequireOpenDeadline_(entry, payload.anchorId, deadlineToday);
 
     const actor = { email: principal.journalActorKey, role: 'contributor' };`],
       ['lock-chart-project', `  const { sectionId, anchorId, revision } = command.input;

@@ -686,3 +686,71 @@ test('4.4 Seguridad ANYONE_ANONYMOUS: presupuesto global OTP durable, cuota rese
   row.values[1].userEnteredValue.stringValue = JSON.stringify(sealed);
   assert.equal(plain(h.ctx.authLocalLogin({ email: 'usuario1@ucc.edu.co', password: 'CualquierClave123!' })).ok, false);
 });
+
+test('El vencimiento en Bogotá impide editar, permite decidir y la ampliación reabre la edición', () => {
+  const h = createSiac44Harness({ now: Date.parse('2026-11-27T04:58:00Z'), mailEnabled: false });
+  const admin = h.bootstrapFounder().token;
+  h.rpcOk('syncPrograms', {}, admin);
+  const programId = 'prog-fe7aa937d845b3bd0dead710';
+  const { id: reportId } = h.rpcOk('createReport', {
+    programId, macrostructureId: 'alta-2025', title: 'Prueba de plazos', period: '2026-2', reportYear: 2026,
+  }, admin);
+  const invite = (email, role) => h.rpcOk('siac43UserInvite', {
+    requestId: 'plazos-' + role, email, fullName: 'Usuario de pruebas', areaId: 'PLA', grants: [{ role }],
+  }, admin);
+  const authorPerson = invite('plazos.autor@gmail.com', 'autor');
+  const reviewerPerson = invite('plazos.gestor@gmail.com', 'gestor_planeacion');
+  const author = h.loginDirect('plazos.autor@gmail.com', 'sub-plazos-autor').session;
+  const reviewer = h.loginDirect('plazos.gestor@gmail.com', 'sub-plazos-gestor').session;
+  const flow = h.rpcOk('workflowActivate', { reportId, reviewerId: reviewerPerson.principalId, operationId: uuid(701) }, admin);
+  let revision = flow.revision;
+  const base = { reportId, editionId: flow.editionId };
+  const command = (n, input) => ({ ...base, expectedRevision: revision, operationId: uuid(n), ...input });
+  const write = (action, n, input, token) => {
+    const result = h.rpcOk(action, command(n, input), token);
+    revision = result.revision;
+    return result;
+  };
+  const sections = ['p868', 'p959'];
+  write('siac43AssignMatrix', 702, {
+    assignments: sections.map(sectionId => ({
+      sectionId, leaderId: authorPerson.principalId, dueDate: '2026-11-26', areaId: 'PLA', aspectIds: [],
+    })),
+  }, admin);
+  const firstSave = command(703, { sectionId: sections[0], revision: 1, content: 'Guardado el día del vencimiento.' });
+  const firstReceipt = h.rpcOk('saveContent', firstSave, author);
+  revision = firstReceipt.revision;
+  write('siac43SectionDecision', 704, { sectionId: sections[0], status: 'en_revision' }, author);
+  write('saveContent', 705, { sectionId: sections[1], revision: 1, content: 'Segundo texto.' }, author);
+  write('siac43SectionDecision', 706, { sectionId: sections[1], status: 'en_revision' }, author);
+
+  h.advanceClock(3 * 60 * 1000);
+  const queue = h.rpcOk('siac43MyWorkspace', { scope: 'review' }, reviewer).reviewQueue;
+  for (const sectionId of sections) assert.ok(queue.some(item => item.sectionId === sectionId));
+  write('siac43SectionDecision', 707, {
+    sectionId: sections[0], status: 'requiere_ajustes', observation: 'Revisar el texto.',
+  }, reviewer);
+  write('siac43SectionDecision', 708, { sectionId: sections[1], status: 'aprobado' }, reviewer);
+  assert.equal(h.rpcOk('saveContent', firstSave, author).revision, firstReceipt.revision);
+  const scope = { ...base, programId, sectionId: sections[0] };
+  const getSection = () => h.rpcOk('getReport', { reportId }, author).sections.find(item => item.id === scope.sectionId);
+  assert.equal(getSection().deadline.overdue, true);
+  assert.equal(getSection().canEdit, false);
+  const blocked = h.rpc('saveContent', command(709, { sectionId: scope.sectionId, revision: 2, content: 'Cambio fuera del plazo.' }), author);
+  assert.equal(blocked.error?.code, 'CONFLICT');
+  assert.match(blocked.error.message, /plazo/);
+
+  const deadline = h.rpcOk('siac42DeadlineGet', scope, author);
+  const deadlineCommand = {
+    ...scope, expectedAssignmentId: deadline.assignmentId, expectedDueDate: deadline.dueDate,
+  };
+  const request = write('siac42DeadlineRequest', 710, {
+    ...deadlineCommand, newDueDate: '2026-12-02', justification: 'Finalizar el ajuste solicitado.',
+  }, author);
+  assert.equal(getSection().canEdit, false);
+  write('siac42DeadlineDecide', 711, { ...deadlineCommand, requestId: request.requestId, decision: 'approve' }, admin);
+  const reopened = getSection();
+  assert.equal(reopened.deadline.overdue, false);
+  assert.equal(reopened.canEdit, true);
+  write('saveContent', 712, { sectionId: scope.sectionId, revision: reopened.revision, content: 'Corrección tras la ampliación.' }, author);
+});
