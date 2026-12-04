@@ -255,6 +255,7 @@
   let adminRenderPending = false;
   let adminSubtab = 'users';
   let notificationsList = [];
+  let notificationsRead = null;
   let unreadCount = 0;
   let activeTab = 'workspace';
 
@@ -804,6 +805,7 @@
     for (const id of ['admin-programs-table-host', 'approvers-candidates-host', 'approvals-pending-list',
       'approvals-history-list', 'admin-history-table-host', 'reports-archived-list']) $(id).replaceChildren();
     notificationsList = [];
+    notificationsRead = null;
     unreadCount = 0;
     clearReportView(true);
     pendingEvidenceTuple = null;
@@ -1640,12 +1642,14 @@
   window.addEventListener('focus', () => {
     if (activeTab === 'workspace' || activeTab === 'reports') refreshReviewQueue();
     refreshOpenReportStatus();
+    refreshNotifications();
   });
 
   window.setInterval(() => {
     if (document.hidden || !session || Date.now() >= session.expiresAt) return;
     if (activeTab === 'workspace') refreshReviewQueue();
     else if (activeTab === 'reports') refreshOpenReportStatus();
+    refreshNotifications();
   }, 30000);
 
   async function refreshReportList(scope = 'reports') {
@@ -1704,6 +1708,30 @@
   });
 
   /* ========================= NOTIFICACIONES ========================= */
+  async function refreshNotifications() {
+    if (document.hidden || !wsData || !session || Date.now() >= session.expiresAt || notificationsRead ||
+        [...inFlightKeys].some(key => key.startsWith('notify-'))) return;
+    const currentSession = session;
+    const previous = notificationsList;
+    const request = rpc('siac43NotificationsList', {});
+    notificationsRead = request;
+    try {
+      const { notifications, unreadCount: count } = await request;
+      if (notificationsRead !== request || session !== currentSession || notificationsList !== previous ||
+          [...inFlightKeys].some(key => key.startsWith('notify-'))) return;
+      if (count === unreadCount && notifications.length === previous.length && notifications.every((item, index) =>
+        item.dedupeKey === previous[index].dedupeKey && item.read === previous[index].read &&
+        item.summary === previous[index].summary)) return;
+      notificationsList = notifications;
+      unreadCount = count;
+      renderNotifications();
+    } catch (_) {
+      // Retain the last confirmed notification list during a connection failure.
+    } finally {
+      if (notificationsRead === request) notificationsRead = null;
+    }
+  }
+
   function restoreReplacedFocus(previous, replacement) {
     if (!session || Date.now() >= session.expiresAt || !previous || previous.isConnected ||
         document.activeElement !== document.body || !replacement?.isConnected ||
@@ -1870,6 +1898,7 @@
     $('notify-bell').setAttribute('aria-expanded', willOpen ? 'true' : 'false');
     if (willOpen) {
       renderNotifications();
+      refreshNotifications();
       $('notify-drawer-title').focus();
     }
   });
