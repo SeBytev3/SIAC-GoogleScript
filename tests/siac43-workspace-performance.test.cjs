@@ -170,3 +170,36 @@ test('Actualizar un informe abierto comprueba su revisión sin cargarlo si no ca
     ['queue'],
   ]);
 });
+
+test('Las notificaciones se actualizan sin repetir avisos ni sobrescribir una lectura confirmada', async () => {
+  const notice = { dedupeKey: 'aviso', read: false, summary: 'Nuevo envío' };
+  const result = { notifications: [notice], unreadCount: 1 };
+  let finish;
+  let renders = 0;
+  const context = {
+    document: { hidden: false }, wsData: {}, session: { expiresAt: Date.now() + 10_000 },
+    notificationsRead: null, notificationsList: [], unreadCount: 0, inFlightKeys: new Set(),
+    rpc() { return new Promise(resolve => { finish = resolve; }); },
+    renderNotifications() { renders++; },
+  };
+  vm.runInNewContext(client.slice(client.indexOf('  async function refreshNotifications('),
+    client.indexOf('  function restoreReplacedFocus(')), context);
+  let read = context.refreshNotifications();
+  finish(result);
+  await read;
+  assert.equal(context.unreadCount, 1);
+  assert.equal(renders, 1);
+  read = context.refreshNotifications();
+  finish(result);
+  await read;
+  assert.equal(renders, 1);
+
+  read = context.refreshNotifications();
+  context.notificationsList = [{ ...notice, read: true }];
+  context.unreadCount = 0;
+  finish(result);
+  await read;
+  assert.equal(context.unreadCount, 0);
+  assert.equal(context.notificationsList[0].read, true);
+  assert.equal(renders, 1);
+});
