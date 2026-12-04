@@ -203,3 +203,28 @@ test('Las notificaciones se actualizan sin repetir avisos ni sobrescribir una le
   assert.equal(context.notificationsList[0].read, true);
   assert.equal(renders, 1);
 });
+
+test('Las consultas periódicas esperan a que termine la lectura previa y no se ejecutan en segundo plano', async () => {
+  let focus = true;
+  let finish;
+  const calls = [];
+  const context = {
+    document: { hidden: false, hasFocus: () => focus }, wsData: {},
+    session: { expiresAt: Date.now() + 10_000 }, activeTab: 'workspace',
+    inFlightKeys: new Set(), backgroundRefresh: null,
+    refreshReviewQueue() { calls.push('review'); return new Promise(resolve => { finish = resolve; }); },
+    async refreshNotifications() { calls.push('notify'); },
+  };
+  vm.runInNewContext(client.slice(client.indexOf('  async function refreshVisibleSession('),
+    client.indexOf("  window.addEventListener('focus'")), context);
+
+  const first = context.refreshVisibleSession();
+  await context.refreshVisibleSession();
+  assert.deepEqual(calls, ['review']);
+  finish();
+  await first;
+  assert.deepEqual(calls, ['review', 'notify']);
+  focus = false;
+  await context.refreshVisibleSession();
+  assert.deepEqual(calls, ['review', 'notify']);
+});
