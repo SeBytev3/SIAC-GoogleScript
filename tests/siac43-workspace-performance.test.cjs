@@ -50,6 +50,7 @@ test('Mi espacio muestra el inicio sin renderizar Administración ni la matriz',
     if (!elements.has(id)) elements.set(id, { hidden: id === 'workspace', dataset: {}, focus() {}, setAttribute() {} });
     return elements.get(id);
   };
+  let moduleRead;
   const context = {
     $: node, session: {}, workspaceLoadGen: 1, activeTab: 'workspace', currentReportId: '',
     matrixRenderPending: false, adminRenderPending: false, document: {
@@ -57,8 +58,10 @@ test('Mi espacio muestra el inicio sin renderizar Administración ni la matriz',
     },
     rpc: async (action, payload) => {
       requests.push({ action, payload });
-      return { profile: { isAdmin: true } };
+      if (payload.scope === 'administration') return { users: { principals: [{ id: 'gestor' }] } };
+      return { profile: { isAdmin: true }, bundle: { reportBundle: true } };
     },
+    runAction({ execute }) { moduleRead = execute(); },
     setStatus() {}, renderReportsFilters() {},
     switchAdminSubtab() {}, adminSubtab: 'users', window: { addEventListener() {} },
     reviewQueueRead: null, refreshReviewQueue() {},
@@ -75,12 +78,18 @@ test('Mi espacio muestra el inicio sin renderizar Administración ni la matriz',
   assert.deepEqual(calls, ['workspace']);
   assert.equal(requests[0].action, 'siac43MyWorkspace');
   assert.equal(requests[0].payload.includeModel, false);
+  assert.equal(requests[0].payload.includeAdministration, false);
   assert.equal(node('body').dataset.siacReady, '1');
+  assert.equal(node('tab-admin').inert, true);
   context.switchTab('matrix');
+  await moduleRead;
+  assert.equal(requests[1].payload.scope, 'administration');
+  assert.equal(node('tab-admin').inert, false);
   context.switchTab('workspace');
   context.switchTab('matrix');
   context.switchTab('admin');
   assert.deepEqual(calls, ['workspace', 'matrix', 'users', 'model', 'programs', 'history']);
+  assert.equal(requests.length, 2);
 });
 
 test('abrir el informe activo carga estado, contenido y evidencias con una llamada', async () => {

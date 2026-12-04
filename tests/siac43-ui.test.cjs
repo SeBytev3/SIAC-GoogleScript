@@ -3457,3 +3457,30 @@ test('Chromium E2E SIAC 4.4: ingreso sin Google (código temporal, cambio obliga
     await srv.close();
   }
 });
+
+test('El índice y el editor aprovechan el ancho de escritorio y se apilan en móvil', chromiumGate, async () => {
+  await withReviewFixture(async ({ page, login, openAuthorTask }) => {
+    await login('autor.ing@gmail.com');
+    await openAuthorTask();
+    const sizes = () => page.eval(`
+      const index = document.querySelector('#report-space .index').getBoundingClientRect();
+      const editor = document.querySelector('#report-space .editor').getBoundingClientRect();
+      return { index: index.width, editor: editor.width, indexBottom: index.bottom, editorTop: editor.top,
+        width: document.documentElement.scrollWidth, viewport: window.innerWidth };
+    `);
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1920, height: 1000, deviceScaleFactor: 1, mobile: false,
+    });
+    const desktop = await sizes();
+    assert.ok(desktop.index + desktop.editor > 1500);
+    assert.ok(desktop.editor > desktop.index);
+    assert.ok(desktop.width <= desktop.viewport);
+
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 390, height: 844, deviceScaleFactor: 1, mobile: true,
+    });
+    const mobile = await sizes();
+    assert.ok(mobile.editorTop >= mobile.indexBottom);
+    assert.ok(mobile.width <= mobile.viewport);
+  });
+});
