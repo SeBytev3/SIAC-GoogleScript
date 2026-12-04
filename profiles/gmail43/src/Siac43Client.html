@@ -249,6 +249,7 @@
   let reportBundleSupported = false;
   const reportRefreshes = new Map();
   let reviewQueueRead = null;
+  let reportRevisionRead = null;
   let workspaceRenderPending = false;
   let matrixRenderPending = false;
   let adminRenderPending = false;
@@ -784,6 +785,7 @@
     reportBundleSupported = false;
     reportRefreshes.clear();
     reviewQueueRead = null;
+    reportRevisionRead = null;
     workspaceRenderPending = false;
     programGovernance = null;
     adminAudit = [];
@@ -1586,6 +1588,12 @@
     request.then(result => {
       if (wsData !== workspace || reviewQueueRead !== request) return;
       if (reportRefreshes.size) return;
+      const queue = workspace.reviewQueue || [];
+      if (queue.length === result.reviewQueue.length && queue.every((item, index) => {
+        const next = result.reviewQueue[index];
+        return item.reportId === next.reportId && item.editionId === next.editionId &&
+          item.sectionId === next.sectionId && item.workflowRevision === next.workflowRevision;
+      })) return;
       const previouslyReviewable = currentEditorReviewItem();
       workspace.reviewQueue = result.reviewQueue;
       if (activeTab === 'workspace') renderWorkspaceReviewQueue();
@@ -1598,9 +1606,41 @@
     });
   }
 
+  async function refreshOpenReportStatus() {
+    if (document.hidden || !reportBundleSupported || !session || Date.now() >= session.expiresAt ||
+        activeTab !== 'reports' || currentFlow?.source !== 'live' || !currentFlow.active ||
+        reportRevisionRead || reportRefreshes.has(currentReportId) || inFlightKeys.size || isDirty() ||
+        $('confirm-dialog').open) return;
+    const reportId = currentReportId;
+    const view = currentFlow;
+    const navigation = reportNavigationGen;
+    const request = rpc('siac43MyWorkspace', { scope: 'revision', reportId });
+    reportRevisionRead = request;
+    try {
+      const latest = await request;
+      if (reportRevisionRead !== request || currentFlow !== view || reportNavigationGen !== navigation ||
+          inFlightKeys.size || isDirty() || $('confirm-dialog').open) return;
+      if (latest.source !== view.source || latest.editionId !== view.editionId || latest.revision !== view.revision) {
+        await loadReport(reportId, '', { silent: true, keepSection: true, deferredNavigation: navigation });
+        refreshReviewQueue();
+      }
+    } catch (_) {
+      // Keep the current report usable if the background read fails.
+    } finally {
+      if (reportRevisionRead === request) reportRevisionRead = null;
+    }
+  }
+
   window.addEventListener('focus', () => {
     if (activeTab === 'workspace' || activeTab === 'reports') refreshReviewQueue();
+    refreshOpenReportStatus();
   });
+
+  window.setInterval(() => {
+    if (document.hidden || !session || Date.now() >= session.expiresAt) return;
+    if (activeTab === 'workspace') refreshReviewQueue();
+    else if (activeTab === 'reports') refreshOpenReportStatus();
+  }, 30000);
 
   async function refreshReportList(scope = 'reports') {
     if (!reportBundleSupported) return refreshAll();
@@ -3299,12 +3339,10 @@
       const editionKey = reportEditionKey(reportId, flow.editionId);
       if (flow.source === 'live' && report.source === 'live' && report.editionId === flow.editionId &&
           gen > reportWriteRechecks.get(editionKey)) reportWriteRechecks.delete(editionKey);
-      // La decisión se proyecta en Mi espacio; abrir un informe sin actualizar
-      // esa proyección no invalida un acuse local más reciente.
-      if (flow.source === 'live' && options.workspaceGeneration === workspaceLoadGen) {
+      if (flow.source === 'live') {
         for (const sec of report.sections || []) {
-          const status = statusInfoForSection(sec.id)?.status;
-          if (['en_revision', 'requiere_ajustes', 'aprobado'].includes(status)) {
+          if (sec.reviewStatus || (options.workspaceGeneration === workspaceLoadGen &&
+              ['en_revision', 'requiere_ajustes', 'aprobado'].includes(statusInfoForSection(sec.id)?.status))) {
             confirmedReviewSends.delete(sectionReviewKey(reportId, flow.editionId, sec.id));
           }
         }
@@ -3383,7 +3421,8 @@
     if (currentFlow?.source === 'frozen') return null;
     if (currentFlow?.source === 'live' &&
         confirmedReviewSends.has(sectionReviewKey(currentReportId, currentFlow.editionId, sec.id))) return 'en_revision';
-    return statusInfoForSection(sec.id)?.status || (sec.content?.trim() ? 'en_elaboracion' : 'pendiente');
+    return sec.reviewStatus || statusInfoForSection(sec.id)?.status ||
+      (sec.content?.trim() ? 'en_elaboracion' : 'pendiente');
   }
 
   function computeDepthMap(sections) {
@@ -3586,8 +3625,9 @@
     }
 
     const obsNode = $('editor-observation');
-    if (stInfo && stInfo.observation) {
-      obsNode.textContent = 'Observación de revisión: ' + stInfo.observation;
+    const observation = sec.reviewStatus ? sec.reviewObservation : stInfo?.observation;
+    if (observation) {
+      obsNode.textContent = 'Observación de revisión: ' + observation;
       obsNode.hidden = false;
     } else {
       obsNode.textContent = '';
@@ -3739,6 +3779,9 @@
             currentFlow.revision = receipt.revision;
             sec.revision = receipt.sectionRevision;
             sec.content = text;
+            if (sec.reviewStatus === 'pendiente' || sec.reviewStatus === 'en_elaboracion') {
+              sec.reviewStatus = text.trim() ? 'en_elaboracion' : 'pendiente';
+            }
           }
           updateDirtyBanner();
         }

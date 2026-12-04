@@ -2295,6 +2295,15 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
   const sections = placements.map(section => {
     const deadline = !scope.frozen
       ? siac43EffectiveSectionDeadline_(entry, section.id, deadlineToday) : null;`],
+      ['live-section-review-status', '      content: text(content), dueDate, ...(guidance === undefined ? {} : { guidance: text(guidance) }),',
+        `      content: text(content), dueDate, ...(guidance === undefined ? {} : { guidance: text(guidance) }),
+      ...(!scope.frozen ? {
+        reviewStatus: siac43EffectiveStatus_(entry, section),
+        reviewObservation: (siac42HierarchyAuthor_(entry, principal, id) ||
+          siac44HasCap_(principal, 'review') || ['coordination', 'reviewer', 'approver'].includes(scope.fullRole))
+          && entry.workflow?.sectionStatuses?.get(id)?.observation
+          ? text(entry.workflow.sectionStatuses.get(id).observation) : null,
+      } : {}),`],
       ['assigned-to-me-dto',
         '      canEdit: mayEdit, canDirectEdit: Boolean(mayEdit && siacGmailForReport_(entry, principal, \'author\', id) && siacWorkflowAssignees_(entry.sections.get(id)).includes(principal.journalActorKey)), canEditMaterials, ...(mayEdit || capabilities.canAssign ? { revision } : {}),',
         '      canEdit: mayEdit, canDirectEdit: Boolean(mayEdit && siacGmailForReport_(entry, principal, \'author\', id) && siacWorkflowAssignees_(entry.sections.get(id)).includes(principal.journalActorKey)), assignedToMe: Boolean(siac42HierarchyAuthor_(entry, principal, id)), ...(deadline ? { deadline } : {}), canEditMaterials, ...(mayEdit || capabilities.canAssign ? { revision } : {}),'],
