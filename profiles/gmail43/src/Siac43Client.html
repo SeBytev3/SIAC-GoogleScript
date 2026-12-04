@@ -3644,7 +3644,7 @@
     $('save-content').hidden = !canEdit;
     let editNote = 'Vista fija de revisión (solo lectura).';
     if (canEdit) {
-      editNote = 'Edite el texto y guarde antes de cambiar de sección o enviar a revisión.';
+      editNote = 'Guarde antes de cambiar de sección. Enviar a revisión guarda el texto automáticamente.';
     } else if (isLive) {
       if (reportWriteNeedsRecheck()) editNote = 'Actualice el informe para verificar si puede volver a editar esta sección.';
       else if (effStatus === 'en_revision') editNote = 'En revisión — edición bloqueada hasta que sea devuelta.';
@@ -3760,7 +3760,12 @@
       setStatus('Espere a que termine el guardado antes de enviar la sección.', true);
       return;
     }
-    if (!confirmLeaveSection()) return;
+    const field = $('content');
+    const sec = currentReport.sections.find(section => section.id === currentSectionId);
+    if (!sec || !field.value.trim()) {
+      setStatus('Debe diligenciar contenido antes de enviar a revisión.', true);
+      return;
+    }
     const secTitle = $('section-title').textContent || 'esta sección';
     const button = ev.currentTarget;
     const scopeKey = liveSectionReviewKey();
@@ -3768,18 +3773,20 @@
     const navAtClick = reportNavigationGen;
     const reportAtClick = currentReport;
     const sessionAtClick = session;
-    const valueAtClick = $('content').value;
-    let discarded;
+    const valueAtClick = field.value;
+    const baseAtClick = editorBase;
+    const pendingContent = valueAtClick !== baselineContent;
     const sessionIsCurrent = () => session === sessionAtClick && session && Date.now() < session.expiresAt;
     const sameDispatchView = () => sessionIsCurrent() && editorContextKey() === visibleContext &&
       reportNavigationGen === navAtClick && currentReport === reportAtClick;
     const writeDenied = err => ['FORBIDDEN', 'NOT_FOUND'].includes(err?.code);
-    const keepDiscardedSeparately = () => {
-      if (discarded) retainDetachedDraft(visibleContext, { value: discarded.value, base: discarded.base, separate: true });
+    const keepDraftSeparately = () => {
+      if (pendingContent) retainDetachedDraft(visibleContext, { value: valueAtClick, base: baseAtClick, separate: true });
     };
     const command = {
       programId: currentReport.report.programId, reportId: currentReportId, editionId: currentFlow.editionId,
       expectedRevision: currentFlow.revision, sectionId: currentSectionId, status: 'en_revision', observation: '',
+      ...(pendingContent ? { content: valueAtClick, contentRevision: sec.revision } : {}),
     };
     runAction({
       key: 'send-review:' + currentSectionId,
@@ -3789,34 +3796,28 @@
       confirm: {
         title: 'Enviar sección a revisión',
         trigger: button,
-        message: '¿Confirma enviar «' + secTitle + '» a revisión?',
+        message: pendingContent ? '¿Confirma guardar los cambios y enviar «' + secTitle + '» a revisión?'
+          : '¿Confirma enviar «' + secTitle + '» a revisión?',
         impact: 'Mientras esté en revisión, el texto, evidencias, Word y gráficas quedarán bloqueados en solo lectura.',
         confirmLabel: 'Enviar a revisión',
       },
       canRetry: () => sameDispatchView() && editorCanSend && !reportRevalidationPending() && !isSavingCurrentSection() &&
-        ($('content').value === valueAtClick || $('content').value === baselineContent),
+        field.value === valueAtClick,
       canRetryError: err => !writeDenied(err),
       errorIsCurrent: sameDispatchView,
       onObsoleteError: err => {
         if (!sessionIsCurrent()) return;
-        keepDiscardedSeparately();
+        keepDraftSeparately();
         showToast(writeDenied(err) ? 'El envío anterior a revisión fue rechazado.'
           : 'No se pudo confirmar un envío anterior a revisión.', 'error');
       },
       beginPending: () => {
-        const field = $('content');
-        discarded = null;
         if (!sameDispatchView() || !editorCanSend || reportRevalidationPending() || isSavingCurrentSection()) {
           throw { code: 'INVALID_STATE', message: 'Espere a que termine la actualización de esta sección.' };
         }
-        if (field.value !== valueAtClick && field.value !== baselineContent) {
-          throw { code: 'INVALID_STATE', message: 'El texto cambió antes del envío. Guárdelo o revise los cambios antes de continuar.' };
+        if (field.value !== valueAtClick || editorBase !== baseAtClick) {
+          throw { code: 'INVALID_STATE', message: 'La sección cambió antes del envío. Revise el contenido e inténtelo de nuevo.' };
         }
-        if (field.value !== baselineContent) {
-          discarded = { value: field.value, base: editorBase, start: field.selectionStart, end: field.selectionEnd };
-        }
-        field.value = baselineContent;
-        updateDirtyBanner();
         const active = document.activeElement;
         sendingForReview.add(scopeKey);
         syncReviewSendControls();
@@ -3836,25 +3837,25 @@
       execute: opId => rpc('siac43SectionDecision', { ...command, operationId: opId }),
       onError: err => {
         if (writeDenied(err)) {
-          keepDiscardedSeparately();
           reportWriteRechecks.set(reportEditionKey(command.reportId, command.editionId), loadReportGen);
           editorCanEdit = false;
           editorCanSend = false;
           $('edit-note').textContent = 'Actualice el informe para verificar si puede volver a editar esta sección.';
           syncReviewSendControls();
           renderSeparatedDraft();
-          return;
         }
-        const field = $('content');
-        if (discarded && sameDispatchView() && editorCanEdit && !reportRevalidationPending() && field.value === baselineContent) {
-          field.value = discarded.value;
-          field.setSelectionRange(discarded.start, discarded.end);
-          updateDirtyBanner();
-        } else keepDiscardedSeparately();
       },
-      onSuccess: async () => {
+      onSuccess: async receipt => {
         confirmedReviewSends.add(scopeKey);
-        if (liveSectionReviewKey() === scopeKey) selectSection(command.sectionId, true);
+        if (sameDispatchView()) {
+          if (pendingContent) {
+            sec.content = valueAtClick;
+            sec.revision = receipt.sectionRevision;
+            baselineContent = valueAtClick;
+          }
+          currentFlow.revision = receipt.revision;
+          selectSection(command.sectionId, true);
+        }
         await refreshReportAfterWrite(command.reportId);
       },
       successMessage: 'Sección enviada a revisión.',

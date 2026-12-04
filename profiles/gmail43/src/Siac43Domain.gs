@@ -31,7 +31,7 @@ const SIAC43_MATRIX_ACTION_FIELDS_ = new Map([
   ['siac43NotifyMarkAll', ['watermarkAt']],
   ['siac43MyWorkspace', ['includeBundle']],
   ['siac43AssignMatrix', ['reportId', 'editionId', 'expectedRevision', 'operationId', 'assignments', 'programId']],
-  ['siac43SectionDecision', ['reportId', 'editionId', 'expectedRevision', 'operationId', 'sectionId', 'status', 'observation', 'programId']],
+  ['siac43SectionDecision', ['reportId', 'editionId', 'expectedRevision', 'operationId', 'sectionId', 'status', 'observation', 'programId', 'content', 'contentRevision']],
   ['siac43SyncMatrixToReport', ['reportId', 'editionId', 'expectedRevision', 'operationId', 'matrixFactorId', 'targetSectionId', 'aspectEntries', 'mode', 'programId']],
   ['siac43ModelGet', []],
   ['siac43ModelMutate', [
@@ -3076,7 +3076,7 @@ function siac43ValidateMatrixAssignmentInput_(entry, rawInput, registry, actorEm
 }
 
 function siac43ValidateDecisionInput_(entry, rawInput) {
-  if (!siacObject_(rawInput) || !siacHasOnlyFields_(rawInput, ['sectionId', 'status', 'observation'])) {
+  if (!siacObject_(rawInput) || !siacHasOnlyFields_(rawInput, ['sectionId', 'status', 'observation', 'content', 'contentRevision'])) {
     siacInput_('la decisión de sección');
   }
   const sectionId = siacLabel_(rawInput.sectionId, 'la sección');
@@ -3089,7 +3089,14 @@ function siac43ValidateDecisionInput_(entry, rawInput) {
   if (!siacPlainText_(rawObs, 2000)) siacInput_('la observación');
   const observation = rawObs.trim();
   if (status === 'requiere_ajustes' && !observation) siacInput_('la observación obligatoria');
-  return { sectionId, status, observation };
+  const hasContent = siacOwn_(rawInput, 'content');
+  if (hasContent !== siacOwn_(rawInput, 'contentRevision') || (hasContent && status !== 'en_revision')) {
+    siacInput_('el contenido que se envía a revisión');
+  }
+  return { sectionId, status, observation, ...(hasContent ? {
+    content: siacContent_(rawInput.content),
+    contentRevision: siacWorkflowRevision_(rawInput.contentRevision),
+  } : {}) };
 }
 
 function siac43ValidateSyncInput_(entry, rawInput, state, isGateway = true) {
@@ -5062,7 +5069,7 @@ function siac43ProjectEvent_(state, event) {
   if (action === 'siac43SectionDecision') {
     const input = siac43ValidateDecisionInput_(entry, command.input);
     if (!siacWorkflowEqual_(command.input, input)) throw new Error('Decisión de sección no normalizada.');
-    const section = entry.sections.get(input.sectionId);
+    let section = entry.sections.get(input.sectionId);
     const currentStatus = siac43EffectiveStatus_(entry, section);
     const isAuthorStep = input.status === 'en_elaboracion' || input.status === 'en_revision';
     const isReviewStep = input.status === 'aprobado' || input.status === 'requiere_ajustes';
@@ -5078,8 +5085,15 @@ function siac43ProjectEvent_(state, event) {
         if (!['pendiente', 'en_elaboracion', 'requiere_ajustes'].includes(currentStatus)) {
           siacFail_('INVALID_STATE', 'La sección no está lista para enviarse a revisión.');
         }
-        if (!section.content || !section.content.trim()) {
+        const content = input.content ?? section.content;
+        if (!content?.trim()) {
           siacFail_('INVALID_STATE', 'Debe diligenciar contenido antes de enviar a revisión.');
+        }
+        if (input.content !== undefined) {
+          siacWorkflowProjectEdit_(entry, 'saveContent', {
+            sectionId: input.sectionId, revision: input.contentRevision, content,
+          }, actor);
+          section = entry.sections.get(input.sectionId);
         }
       }
     } else if (isReviewStep) {
@@ -5209,7 +5223,7 @@ function siac43MutateReportRpc_(runtime, action, payload, token) {
   if (!siacObject_(payload) || !siacHasOnlyFields_(payload, allowed)) {
     siacInput_('la solicitud');
   }
-  const required = allowed.filter(field => field !== 'programId' && field !== 'observation');
+  const required = allowed.filter(field => !['programId', 'observation', 'content', 'contentRevision'].includes(field));
   if (required.some(key => !siacOwn_(payload, key) || payload[key] === undefined)) {
     siacInput_('la solicitud');
   }
@@ -5251,6 +5265,8 @@ function siac43MutateReportRpc_(runtime, action, payload, token) {
         sectionId: payload.sectionId,
         status: payload.status,
         observation: payload.observation,
+        ...(siacOwn_(payload, 'content') ? { content: payload.content } : {}),
+        ...(siacOwn_(payload, 'contentRevision') ? { contentRevision: payload.contentRevision } : {}),
       });
       if (candidateInput.status === 'en_elaboracion' || candidateInput.status === 'en_revision') {
         if (!siac42HierarchyAuthor_(entry, principal, candidateInput.sectionId)) siacNotFound_();

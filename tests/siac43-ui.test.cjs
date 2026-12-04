@@ -137,7 +137,7 @@ test('Correcciones puntuales: Matriz no muestra la discrepancia documental', chr
 });
 
 test('Ronda UX: Enviar a revisión protege el texto en vuelo y devuelve control tras fallo', chromiumGate, async () => {
-  await withReviewFixture(async ({ srv, page, browser, js, wait, login, openAuthorTask, sendSection, saveFixtureText }) => {
+  await withReviewFixture(async ({ srv, page, js, wait, login, openAuthorTask, sendSection, saveFixtureText }) => {
     await login('autor.ing@gmail.com');
     await openAuthorTask();
     await saveFixtureText();
@@ -154,17 +154,17 @@ test('Ronda UX: Enviar a revisión protege el texto en vuelo y devuelve control 
     assert.equal(await page.eval(`document.getElementById('content').value`), initial);
     assert.equal(await page.eval(`document.activeElement.id`), 'btn-send-review', 'devuelve foco al disparador');
 
-    await js(`const txt = document.getElementById('content'); txt.value = 'Texto nuevo que no se debe enviar';
+    const updated = 'Texto nuevo enviado sin guardar antes';
+    await js(`const txt = document.getElementById('content'); txt.value = ${JSON.stringify(updated)};
       txt.dispatchEvent(new Event('input', { bubbles:true }))`);
-    browser.setNextDialogAccept(true);
     srv.setFault({ action: 'siac43SectionDecision', delayMs: 550 });
     await sendSection();
     await wait(`document.getElementById('btn-send-review').disabled`, 'segundo envío en vuelo');
-    assert.equal(await page.eval(`document.getElementById('content').readOnly && document.getElementById('content').value === ${JSON.stringify(initial)}`), true,
-      'solo descarta el texto que el autor aceptó descartar, antes de despachar');
+    assert.equal(await page.eval(`document.getElementById('content').readOnly && document.getElementById('content').value === ${JSON.stringify(updated)}`), true,
+      'conserva el texto más reciente durante el envío');
     await wait(`document.getElementById('assignment-state').innerText.includes('En revisión') &&
       document.getElementById('status').innerText.includes('Sección enviada')`, 'envío confirmado');
-    assert.equal(await page.eval(`document.getElementById('content').value`), initial);
+    assert.equal(await page.eval(`document.getElementById('content').value`), updated);
     assert.equal(await page.eval(`document.getElementById('btn-send-review').hidden`), true);
     assert.ok(await page.eval(`['content', 'section-title'].includes(document.activeElement.id)`), 'el foco pasa a la sección ya enviada');
   });
@@ -368,14 +368,13 @@ test('Ronda 1b: borrador posterior al guardado solo vuelve tras una apertura aut
   });
 });
 
-test('Ronda 1b: envío rechazado restaura el borrador que se aceptó descartar', chromiumGate, async () => {
-  await withReviewFixture(async ({ srv, page, browser, js, wait, login, openAuthorTask, saveFixtureText, sendSection }) => {
+test('Ronda 1b: envío rechazado conserva el borrador sin guardar', chromiumGate, async () => {
+  await withReviewFixture(async ({ srv, page, js, wait, login, openAuthorTask, saveFixtureText, sendSection }) => {
     await login('autor.ing@gmail.com');
     await openAuthorTask();
     await saveFixtureText();
     await js(`const f = document.getElementById('content'); f.value = 'Borrador a recuperar al fallar';
       f.dispatchEvent(new Event('input', {bubbles:true}))`);
-    browser.setNextDialogAccept(true);
     srv.setFault({ action: 'siac43SectionDecision', code: 'UNREACHABLE' });
     await sendSection();
     await wait(`!document.getElementById('error').hidden && !document.getElementById('content').readOnly`, 'envío fallido');

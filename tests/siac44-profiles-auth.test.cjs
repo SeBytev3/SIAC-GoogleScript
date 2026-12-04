@@ -721,12 +721,17 @@ test('El vencimiento en Bogotá impide editar, permite decidir y la ampliación 
   const firstReceipt = h.rpcOk('saveContent', firstSave, author);
   revision = firstReceipt.revision;
   write('siac43SectionDecision', 704, { sectionId: sections[0], status: 'en_revision' }, author);
-  write('saveContent', 705, { sectionId: sections[1], revision: 1, content: 'Segundo texto.' }, author);
-  write('siac43SectionDecision', 706, { sectionId: sections[1], status: 'en_revision' }, author);
+  const pendingSend = { sectionId: sections[1], status: 'en_revision', content: 'Texto enviado sin guardar antes.' };
+  const stale = h.rpc('siac43SectionDecision', command(705, { ...pendingSend, contentRevision: 0 }), author);
+  assert.equal(stale.error?.code, 'CONFLICT');
+  const second = h.rpcOk('getReport', { reportId }, author).sections.find(item => item.id === sections[1]);
+  assert.equal(second.content, '');
+  assert.equal(write('siac43SectionDecision', 706, { ...pendingSend, contentRevision: 1 }, author).sectionRevision, 2);
 
   h.advanceClock(3 * 60 * 1000);
   const queue = h.rpcOk('siac43MyWorkspace', { scope: 'review' }, reviewer).reviewQueue;
   for (const sectionId of sections) assert.ok(queue.some(item => item.sectionId === sectionId));
+  assert.equal(queue.find(item => item.sectionId === sections[1]).content, pendingSend.content);
   write('siac43SectionDecision', 707, {
     sectionId: sections[0], status: 'requiere_ajustes', observation: 'Revisar el texto.',
   }, reviewer);
