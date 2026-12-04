@@ -180,6 +180,9 @@ function siacGmailReportViewDto_(scope, principal, registry, config, bundle = {}
   }
   const capabilities = bundle.capabilities ?? siacGmailScopes_(scope, principal, registry, config);
   const writers = new Set(capabilities.writableSectionIds);
+  const positions = siacSectionDisplay_(source.sections);
+  const sectionHeading = section => text(siacDocumentHeading_(section.title,
+    layout?.[section.id]?.number ?? (/^\s*\d+(?:\.\d+)*(?:[.)]|\s)/.test(section.title) ? '' : positions.get(section.id)?.number)));
   const placements = [...source.sections.values()].filter(section => sectionIds.has(section.id));
   const sections = placements.map(section => {
     const { id, title, kind, parentId, content, guidance, dueDate, revision } = section;
@@ -192,7 +195,7 @@ function siacGmailReportViewDto_(scope, principal, registry, config, bundle = {}
     const assignable = capabilities.canAssign ? siacGmailAssignedCandidates_(entry, registry, section) : [];
     const actualAssignees = capabilities.canAssign ? [...registry.principals.values()].filter(p =>
       siacWorkflowAssignees_(section).includes(p.journalActorKey)).map(siacGmailPersonDto_) : [];
-    return { id, title: text(title), kind: text(kind), parentId: sectionIds.has(parentId) ? parentId : null,
+    return { id, title: text(title), heading: sectionHeading(section), kind: text(kind), parentId: sectionIds.has(parentId) ? parentId : null,
       content: text(content), dueDate, ...(guidance === undefined ? {} : { guidance: text(guidance) }),
       canEdit: mayEdit, canEditMaterials, ...(mayEdit || capabilities.canAssign ? { revision } : {}),
       ...(capabilities.canAssign ? { assignees: actualAssignees, assigneeCandidates: assignable.map(siacGmailPersonDto_) } : {}),
