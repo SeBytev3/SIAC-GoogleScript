@@ -2261,12 +2261,22 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
   const includeModel = payload.includeModel !== false;
   const reportId = payload.reportId === undefined ? null : siacLabel_(payload.reportId, 'el informe');
   const scope = payload.scope;
-  if (scope !== undefined && (reportId || !['reports', 'programs', 'review'].includes(scope))) siacInput_('la vista solicitada');
+  if (scope === 'revision' ? !reportId : scope !== undefined &&
+      (reportId || !['reports', 'programs', 'review'].includes(scope))) siacInput_('la vista solicitada');
   const workspaceResult = runtime.journalTransaction((events, _append, store) => {
     const rawRegistry = runtime.registry.state(store);
     const checkSession = () => siacGmailSession_(runtime, token, store, rawRegistry);
     const rawPrincipal = checkSession();
     const state = siacReplay_(events);
+    if (scope === 'revision') {
+      const access = siacGmailAuthorize_(state, rawRegistry, rawPrincipal, 'workflowGet', { reportId });
+      checkSession();
+      return {
+        source: access.frozen ? 'frozen' : 'live',
+        editionId: access.edition?.editionId ?? null,
+        revision: access.entry.workflow?.revision ?? null,
+      };
+    }
     const principal = siac43PrincipalWithAliases_(state, rawPrincipal);
     const registry = siac43RegistryWithAliases_(state, rawRegistry);
     const text = siacGmailText_(runtime.config);

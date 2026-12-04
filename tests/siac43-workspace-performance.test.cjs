@@ -124,3 +124,49 @@ test('el acuse de invitación actualiza el directorio sin recargar Mi espacio', 
   assert.equal(context.wsData.assignableUsers[1].status, 'pending');
   assert.equal(context.matrixRenderPending, true);
 });
+
+test('Actualizar un informe abierto comprueba su revisión sin cargarlo si no cambió ni tocar borradores', async () => {
+  const calls = [];
+  const context = {
+    document: { hidden: false },
+    reportBundleSupported: true,
+    session: { expiresAt: Date.now() + 60_000 },
+    activeTab: 'reports',
+    currentFlow: { source: 'live', active: true, editionId: 'edicion', revision: 3 },
+    currentReportId: 'informe',
+    reportRevisionRead: null,
+    reportRefreshes: new Map(),
+    inFlightKeys: new Set(),
+    reportNavigationGen: 1,
+    isDirty: () => false,
+    $: () => ({ open: false }),
+    rpc: async (action, payload) => {
+      calls.push([action, payload.scope, payload.reportId]);
+      return { source: 'live', editionId: 'edicion', revision: context.serverRevision };
+    },
+    serverRevision: 3,
+    loadReport: async (reportId, edition, options) => {
+      calls.push(['load', reportId, options.deferredNavigation]);
+    },
+    refreshReviewQueue: () => calls.push(['queue']),
+  };
+  vm.runInNewContext(client.slice(
+    client.indexOf('  async function refreshOpenReportStatus('),
+    client.indexOf("  window.addEventListener('focus'"),
+  ), context);
+  await context.refreshOpenReportStatus();
+  assert.deepEqual(calls, [['siac43MyWorkspace', 'revision', 'informe']]);
+
+  context.serverRevision = 4;
+  context.isDirty = () => true;
+  await context.refreshOpenReportStatus();
+  assert.equal(calls.length, 1);
+
+  context.isDirty = () => false;
+  await context.refreshOpenReportStatus();
+  assert.deepEqual(calls.slice(1), [
+    ['siac43MyWorkspace', 'revision', 'informe'],
+    ['load', 'informe', 1],
+    ['queue'],
+  ]);
+});

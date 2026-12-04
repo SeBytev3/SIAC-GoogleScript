@@ -739,8 +739,14 @@ test('El vencimiento en Bogotá impide editar, permite decidir y la ampliación 
   assert.equal(h.rpcOk('saveContent', firstSave, author).revision, firstReceipt.revision);
   const scope = { ...base, programId, sectionId: sections[0] };
   const getSection = () => h.rpcOk('getReport', { reportId }, author).sections.find(item => item.id === scope.sectionId);
-  assert.equal(getSection().deadline.overdue, true);
-  assert.equal(getSection().canEdit, false);
+  const tracked = h.rpcOk('siac43MyWorkspace', { scope: 'revision', reportId }, author);
+  assert.equal(tracked.revision, revision);
+  assert.equal(tracked.editionId, flow.editionId);
+  const returned = getSection();
+  assert.equal(returned.deadline.overdue, true);
+  assert.equal(returned.canEdit, false);
+  assert.equal(returned.reviewStatus, 'requiere_ajustes');
+  assert.equal(returned.reviewObservation, 'Revisar el texto.');
   const blocked = h.rpc('saveContent', command(709, { sectionId: scope.sectionId, revision: 2, content: 'Cambio fuera del plazo.' }), author);
   assert.equal(blocked.error?.code, 'CONFLICT');
   assert.match(blocked.error.message, /plazo/);
