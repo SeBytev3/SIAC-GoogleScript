@@ -2165,7 +2165,7 @@ function siac43ProjectNotifications_({ state, registry, principal: rawPrincipal,
 
 function siac43NotificationsListRpc_(runtime, payload, token) {
   if (!siacObject_(payload) || !siacHasOnlyFields_(payload, [])) siacInput_('la solicitud');
-  return runtime.journalTransaction((events, _append, store) => {
+  const result = runtime.journalTransaction((events, _append, store) => {
     const registry = runtime.registry.state(store);
     const checkSession = () => siacGmailSession_(runtime, token, store, registry);
     const principal = checkSession();
@@ -2178,6 +2178,19 @@ function siac43NotificationsListRpc_(runtime, payload, token) {
     checkSession();
     return projected;
   });
+  try {
+    if (runtime.mailQueue && runtime.mail?.enabled?.()) {
+      const cache = CacheService.getScriptCache();
+      const key = 'siac43:mail:retry-check';
+      if (!cache.get(key)) {
+        cache.put(key, '1', 120);
+        siac43DispatchMailNotices_(runtime, []);
+      }
+    }
+  } catch (_) {
+    // The durable queue retains pending notices for the next attempt.
+  }
+  return result;
 }
 
 function siac43NotifyAckRpc_(runtime, payload, token) {
@@ -2876,9 +2889,6 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
       ...(includeBundle ? { bundle } : {}),
     };
   });
-  if (!scope && !reportId && runtime.mail?.enabled?.()) {
-    try { siac43DispatchMailNotices_(runtime, []); } catch (_) {}
-  }
   return workspaceResult;
 }
 

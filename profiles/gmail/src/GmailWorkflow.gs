@@ -461,12 +461,10 @@ function siacGmailRpc_(runtime, action, payload, token) {
     case 'exportDocument': return siacGmailExport_(runtime, token, payload);
     case 'reportBundle':
       return siacGmailInJournal_(runtime, token, 'workflowGet', payload, ({ access, principal, registry }) => {
-        const flow = siacGmailWorkflowDto_(access, principal, registry, config);
-        return {
-          flow,
-          report: siacGmailReportViewDto_(access, principal, registry, config),
-          evidence: flow.active ? siacGmailEvidenceDtos_(access, siacGmailText_(config)) : [],
-        };
+        const capabilities = siacGmailScopes_(access, principal, registry, config);
+        const flow = siacGmailWorkflowDto_(access, principal, registry, config, capabilities);
+        const evidence = flow.active ? siacGmailEvidenceDtos_(access, siacGmailText_(config)) : [];
+        return { flow, report: siacGmailReportViewDto_(access, principal, registry, config, { capabilities, evidence }), evidence };
       });
     case 'list': case 'workflowGet': case 'getReport': case 'workflowReadEdition': case 'evidenceList':
     case 'evidenceOperationStatus':
