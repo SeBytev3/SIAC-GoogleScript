@@ -767,9 +767,29 @@ test('El vencimiento en Bogotá impide editar, permite decidir y la ampliación 
     ...deadlineCommand, newDueDate: '2026-12-02', justification: 'Finalizar el ajuste solicitado.',
   }, author);
   assert.equal(getSection().canEdit, false);
-  write('siac42DeadlineDecide', 711, { ...deadlineCommand, requestId: request.requestId, decision: 'approve' }, admin);
+  assert.equal(h.rpc('siac42DeadlineInbox', {}, author).ok, false);
+  const inbox = () => h.rpcOk('siac42DeadlineInbox', {}, reviewer).items;
+  const item = inbox().find(row => row.requestId === request.requestId);
+  assert.equal(item.expectedRevision, revision);
+  assert.equal(item.expectedDueDate, deadline.dueDate);
+  assert.equal(item.expectedAssignmentId, deadline.assignmentId);
+  write('siac42DeadlineDecide', 711, {
+    ...scope, requestId: item.requestId, decision: 'approve',
+    expectedAssignmentId: item.expectedAssignmentId, expectedDueDate: item.expectedDueDate,
+  }, reviewer);
+  assert.ok(!inbox().some(row => row.requestId === request.requestId));
   const reopened = getSection();
   assert.equal(reopened.deadline.overdue, false);
   assert.equal(reopened.canEdit, true);
   write('saveContent', 712, { sectionId: scope.sectionId, revision: reopened.revision, content: 'Corrección tras la ampliación.' }, author);
+  const secondRequest = write('siac42DeadlineRequest', 713, {
+    ...deadlineCommand, expectedDueDate: item.newDueDate, newDueDate: '2026-12-09', justification: 'Solicitar nueva fecha.',
+  }, author);
+  const pending = inbox().find(row => row.requestId === secondRequest.requestId);
+  write('siac42DeadlineDecide', 714, {
+    ...scope, requestId: pending.requestId, decision: 'reject',
+    expectedAssignmentId: pending.expectedAssignmentId, expectedDueDate: pending.expectedDueDate,
+  }, admin);
+  assert.ok(!inbox().some(row => row.requestId === secondRequest.requestId));
+  assert.equal(h.rpcOk('siac42DeadlineGet', scope, author).dueDate, item.newDueDate);
 });

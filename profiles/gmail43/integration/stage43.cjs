@@ -2582,6 +2582,24 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
       if (entry.report.archived === true) continue;
       const wf = entry.workflow;
       if (!wf?.deadlineEvents || !siacWorkflowEditable_(siacWorkflowCurrent_(wf))) continue;`],
+      ['deadline-inbox-decision-version',
+        '          items.push({ ...siac42DeadlinesScope_(item), requestId: item.requestId, newDueDate: item.newDueDate,',
+        `          items.push({ ...siac42DeadlinesScope_(item), requestId: item.requestId, newDueDate: item.newDueDate,
+            ...(canDecide ? { expectedRevision: view.revision, expectedAssignmentId: item.assignmentId,
+              expectedDueDate: item.originalDueDate } : {}),`],
+      ['deadline-inbox-decision-permission',
+        `    const requireAdmin = () => {
+      const p = siacGmailSession_(runtime, token, store, registry);
+      if (!siacGmailGrant_(p, 'admin')) siacNotFound_();
+    };
+    requireAdmin();`,
+        `    const requireAdmin = () => {
+      const p = siacGmailSession_(runtime, token, store, registry);
+      if (!siacGmailGrant_(p, 'admin')) siacNotFound_();
+      return p;
+    };
+    const principal = requireAdmin();
+    const canDecide = siac44HasCap_(principal, 'review') || siac44HasCap_(principal, 'reports');`],
       ['deadline-gateway-aliases', `    const checkSession = () => siacGmailSession_(runtime, token, store, registry);
     const p = checkSession(), state = siacReplay_(events);`, `    const checkSession = () => siacGmailSession_(runtime, token, store, registry);
     const rawP = checkSession(), state = siacReplay_(events);

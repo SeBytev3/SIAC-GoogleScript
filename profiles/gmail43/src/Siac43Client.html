@@ -1829,11 +1829,8 @@
     }
     if (t.tab === 'deadlines' && noticeType === 'deadline_request') {
       if (!switchTab('admin')) return false;
-      switchAdminSubtab('users');
-      const inbox = $('admin-deadlines-inbox');
-      if (!inbox) return false;
-      inbox.open = true;
-      return focusTarget(inbox);
+      switchAdminSubtab('deadlines');
+      return focusTarget($('admin-subtab-deadlines'));
     }
     const canOpenReport = Boolean(t.reportId && ((listData && listData.reports) || []).some(r => r.id === t.reportId));
     if (t.tab === 'review' && !canOpenReport) {
@@ -5207,7 +5204,6 @@
     renderAdminUsersList();
     renderAdminGovernancePanel();
     renderAdminExcelTools();
-    renderAdminDeadlinesInbox();
   }
 
   async function refreshAdminDirectory() {
@@ -5733,31 +5729,73 @@
     btn.type = 'button';
     btn.className = 'secondary';
     const list = add(host, 'div');
-    btn.addEventListener('click', () => {
-      runAction({
-        key: 'deadlines-inbox',
-        kind: 'read',
-        button: btn,
-        loadingText: 'Consultando…',
-        pendingMessage: 'Consultando solicitudes de prórroga…',
-        execute: () => rpc('siac42DeadlineInbox', {}),
-        onSuccess: dto => {
-          list.replaceChildren();
-          const items = dto.items || [];
-          if (!items.length) {
-            add(list, 'p', 'No hay solicitudes de ampliación pendientes.').className = 'muted';
-            return;
-          }
-          for (const it of items) {
-            const card = add(list, 'article');
-            card.className = 'task-card';
-            add(card, 'p', [it.programLabel, it.reportLabel, it.sectionLabel, 'Nueva fecha: ' + it.newDueDate].filter(Boolean).join(' · '));
-          }
-        },
-        successMessage: 'Solicitudes consultadas.',
-        silentToast: true,
-      });
+    const refresh = () => runAction({
+      key: 'deadlines-inbox',
+      kind: 'read',
+      button: btn,
+      loadingText: 'Consultando…',
+      pendingMessage: 'Consultando solicitudes de prórroga…',
+      execute: () => rpc('siac42DeadlineInbox', {}),
+      onSuccess: dto => {
+        list.replaceChildren();
+        const items = dto.items || [];
+        if (!items.length) {
+          add(list, 'p', 'No hay solicitudes de ampliación pendientes.').className = 'muted';
+          return;
+        }
+        for (const it of items) {
+          const card = add(list, 'article');
+          card.className = 'task-card';
+          add(card, 'h3', it.sectionLabel);
+          add(card, 'p', [it.programLabel, it.reportLabel].filter(Boolean).join(' · '));
+          add(card, 'p', (it.expectedDueDate ? 'Fecha vigente: ' + it.expectedDueDate + ' · ' : '') +
+            'Fecha solicitada: ' + it.newDueDate);
+          if (!Number.isSafeInteger(it.expectedRevision)) continue;
+
+          const actions = add(card, 'div');
+          actions.className = 'toolbar';
+          const approve = add(actions, 'button', 'Aprobar ampliación');
+          approve.type = 'button';
+          const reject = add(actions, 'button', 'Rechazar ampliación');
+          reject.type = 'button';
+          reject.className = 'secondary';
+          const decide = (decision, button) => runAction({
+            key: 'deadline-decision:' + it.requestId,
+            button,
+            pendingMessage: 'Registrando decisión de ampliación…',
+            confirm: {
+              title: button.textContent,
+              message: '¿Confirma la decisión para «' + it.sectionLabel + '»?',
+              confirmLabel: button.textContent,
+              trigger: button,
+            },
+            beginPending: () => {
+              approve.disabled = true;
+              reject.disabled = true;
+              return () => { approve.disabled = false; reject.disabled = false; };
+            },
+            execute: operationId => rpc('siac42DeadlineDecide', {
+              programId: it.programId, reportId: it.reportId, editionId: it.editionId, sectionId: it.sectionId,
+              requestId: it.requestId, operationId, decision, expectedRevision: it.expectedRevision,
+              expectedAssignmentId: it.expectedAssignmentId, expectedDueDate: it.expectedDueDate,
+            }),
+            onSuccess: async () => {
+              card.remove();
+              await refresh();
+              if (activeTab === 'admin' && adminSubtab === 'deadlines' && btn.isConnected) btn.focus();
+            },
+            canRetryError: error => !['CONFLICT', 'NOT_FOUND', 'FORBIDDEN'].includes(error?.code),
+            successMessage: decision === 'approve' ? 'Ampliación aprobada.' : 'Ampliación rechazada.',
+          });
+          approve.addEventListener('click', () => decide('approve', approve));
+          reject.addEventListener('click', () => decide('reject', reject));
+        }
+      },
+      successMessage: 'Solicitudes consultadas.',
+      silentToast: true,
     });
+    btn.addEventListener('click', refresh);
+    refresh();
   }
 
   /* ========================= ADMINISTRACIÓN: CATÁLOGO, SOLICITUDES E HISTORIAL ========================= */
@@ -5765,6 +5803,7 @@
 
   function switchAdminSubtab(name) {
     adminSubtab = name;
+    if (name === 'deadlines' && activeTab === 'admin' && wsData?.profile?.isAdmin) renderAdminDeadlinesInbox();
     for (const tab of adminTabs) {
       const selected = tab.dataset.adminSubtab === name;
       tab.setAttribute('aria-selected', String(selected));

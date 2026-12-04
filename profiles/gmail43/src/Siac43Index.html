@@ -1034,6 +1034,7 @@
             Solicitudes de autorización
             <span id="admin-approvals-pending-badge" class="notify-badge" hidden>0</span>
           </button>
+          <button id="admin-subtab-deadlines" type="button" role="tab" class="admin-subtab" data-admin-subtab="deadlines" aria-selected="false" aria-controls="admin-deadlines-panel">Ampliaciones de plazo</button>
           <button id="admin-subtab-history" type="button" role="tab" class="admin-subtab" data-admin-subtab="history" aria-selected="false" aria-controls="admin-history-panel">Historial administrativo</button>
         </nav>
 
@@ -1154,10 +1155,13 @@
           <div id="admin-excel-host" style="margin-top:.75rem;"></div>
         </details>
 
-        <details id="admin-deadlines-inbox">
-          <summary>Solicitudes pendientes de ampliación de plazo</summary>
-          <div id="admin-deadlines-host" style="margin-top:.75rem;"></div>
-        </details>
+        </div>
+
+        <div id="admin-deadlines-panel" role="tabpanel" aria-labelledby="admin-subtab-deadlines" hidden>
+          <section class="panel" aria-labelledby="admin-deadlines-heading">
+            <h2 id="admin-deadlines-heading">Solicitudes pendientes de ampliación de plazo</h2>
+            <div id="admin-deadlines-host"></div>
+          </section>
         </div>
 
         <div id="admin-programs-panel" role="tabpanel" aria-labelledby="admin-subtab-programs" hidden>
