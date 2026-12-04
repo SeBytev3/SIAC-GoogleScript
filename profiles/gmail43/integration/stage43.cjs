@@ -2312,7 +2312,8 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
   const people = new Map([...registry.principals.values()].map(person => [person.journalActorKey, person]));
   const sections = placements.map(section => {
     if (!sectionIds.has(section.id)) {
-      return { id: section.id, title: text(section.title), parentId: section.parentId, contextOnly: true };
+      return { id: section.id, title: text(section.title), heading: sectionHeading(section),
+        parentId: section.parentId, contextOnly: true };
     }
     const assignment = scope.frozen ? null : siac43AssignmentSource_(entry, section.id);
     const deadline = assignment ? siac43EffectiveSectionDeadline_(entry, section.id, deadlineToday, assignment) : null;

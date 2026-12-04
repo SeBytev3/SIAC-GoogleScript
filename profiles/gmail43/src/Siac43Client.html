@@ -3586,20 +3586,21 @@
 
     let visibleCount = 0;
     for (const sec of sections) {
-      if (q && !searchable(sec.title).includes(q)) continue;
+      const heading = sec.heading || sec.title;
+      if (q && !searchable(heading).includes(q)) continue;
       visibleCount++;
       const li = add(listHost, 'li');
       li.className = 'depth-' + (depths.get(sec.id) || 0);
       if (sec.contextOnly) {
         visibleCount--;
-        add(li, 'span', sec.title).className = 'context-section-title';
+        add(li, 'span', heading).className = 'context-section-title';
         continue;
       }
       const btn = add(li, 'button');
       btn.type = 'button';
       btn.dataset.sectionId = sec.id;
       if (sec.id === currentSectionId) btn.setAttribute('aria-current', 'true');
-      const title = add(btn, 'span', sec.title);
+      const title = add(btn, 'span', heading);
       if (sec.responsibility?.inherited && sec.responsibility.names.length) {
         add(title, 'small', 'Responsables heredados: ' + sec.responsibility.names.join(', ')).className = 'muted section-responsibility';
       }
@@ -3641,11 +3642,12 @@
     const seen = new Set();
     while (cur && byId.has(cur) && !seen.has(cur)) {
       seen.add(cur);
-      pathTitles.unshift(byId.get(cur).title);
+      const parent = byId.get(cur);
+      pathTitles.unshift(parent.heading || parent.title);
       cur = byId.get(cur).parentId;
     }
     $('section-path').textContent = pathTitles.join(' › ') || 'Sección del informe';
-    $('section-title').textContent = sec.title;
+    $('section-title').textContent = sec.heading || sec.title;
 
     const stInfo = statusInfoForSection(sec.id);
     const effStatus = sectionEffectiveStatus(sec);

@@ -228,3 +228,33 @@ test('Las consultas periódicas esperan a que termine la lectura previa y no se 
   await context.refreshVisibleSession();
   assert.deepEqual(calls, ['review', 'notify']);
 });
+
+test('El índice conserva la numeración oficial en vistas parciales y ediciones fijas', () => {
+  const root = path.join(__dirname, '..');
+  const box = vm.createContext({ assert });
+  for (const name of ['src/Domain.gs', 'src/Documents.gs', 'src/Journal.gs', 'profiles/gmail/src/GmailProjection.gs']) {
+    vm.runInContext(readFileSync(path.join(root, name), 'utf8'), box);
+  }
+  vm.runInContext(`
+    siacGmailText_ = () => value => value;
+    siacGmailReportDto_ = () => ({ id: 'informe' });
+    const source = {
+      sections: new Map([
+        ['intro', { id: 'intro', title: 'Introducción', parentId: null }],
+        ['general', { id: 'general', title: 'Aspectos generales', parentId: null }],
+        ['results', { id: 'results', title: 'Resultado de la autoevaluación', parentId: null }],
+        ['factor', { id: 'factor', title: '2.2 Factor', parentId: 'results' }],
+        ['detail', { id: 'detail', title: 'Detalle', parentId: 'factor' }],
+      ]),
+      documentLayout: { intro: { number: '' }, results: { number: '2' }, factor: { number: '2.2' }, detail: { number: '2.2.1' } },
+    };
+    const entry = { report: { macrostructureId: 'modelo' }, documentLayout: source.documentLayout };
+    const bundle = { evidence: [], capabilities: { writableSectionIds: [] } };
+    const view = (ids, frozen) => siacGmailReportViewDto_(
+      { source, sectionIds: new Set(ids), frozen, entry }, {}, {}, {}, bundle,
+    ).sections.map(section => section.heading);
+    assert.deepEqual(view(['intro', 'results', 'factor'], false),
+      ['Introducción', '2 Resultado de la autoevaluación', '2.2 Factor']);
+    assert.deepEqual(view(['factor', 'detail'], true), ['2.2 Factor', '2.2.1 Detalle']);
+  `, box);
+});
