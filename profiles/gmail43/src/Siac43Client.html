@@ -3673,29 +3673,7 @@
     const stInfo = statusInfoForSection(sec.id);
     const effStatus = sectionEffectiveStatus(sec);
     const fixed = currentFlow.source === 'frozen';
-    const stateParts = [fixed ? 'Estado de sección no disponible para esta edición.' : 'Estado: ' + (STATUS_LABELS[effStatus] || effStatus)];
-    if (stInfo && stInfo.priority) stateParts.push('Prioridad: ' + (PRIORITY_LABELS[stInfo.priority] || stInfo.priority));
-    if (sec.dueDate) stateParts.push('Fecha límite: ' + sec.dueDate);
-    if (stInfo && stInfo.leaderName) stateParts.push('Líder: ' + stInfo.leaderName);
-    if (stInfo && stInfo.supportNames && stInfo.supportNames.length) {
-      stateParts.push('Apoyo: ' + stInfo.supportNames.join(', '));
-    }
-    if (stInfo && stInfo.matrixAreaId) stateParts.push('Área: ' + stInfo.matrixAreaId);
-    if (stInfo && stInfo.matrixAspectIds && stInfo.matrixAspectIds.length) {
-      stateParts.push('Aspectos: ' + stInfo.matrixAspectIds.join(', '));
-    }
-    if (!fixed && sec.responsibility?.names.length) {
-      const label = sec.responsibility.inherited ? 'Responsables heredados: ' : 'Responsables: ';
-      stateParts.push(label + sec.responsibility.names.join(', '));
-    } else if (!fixed && sec.assignees?.length) {
-      stateParts.push('Responsables: ' + sec.assignees.map(a => actorLabel(a.fullName, a.email)).join(', '));
-    }
-    const assignStateEl = $('assignment-state');
-    assignStateEl.replaceChildren(el('span', stateParts.join(' · ')));
-    if (effStatus) {
-      assignStateEl.appendChild(document.createTextNode(' '));
-      assignStateEl.appendChild(createStatusHelpButton(effStatus));
-    }
+    renderSelectedSectionStatus(sec);
 
     const obsNode = $('editor-observation');
     const observation = sec.reviewStatus ? sec.reviewObservation : stInfo?.observation;
@@ -3725,6 +3703,40 @@
       commentsHost.hidden = true;
     }
 
+    renderSelectedSectionEditor(sec, effStatus);
+  }
+
+  function renderSelectedSectionStatus(sec) {
+    const stInfo = statusInfoForSection(sec.id);
+    const effStatus = sectionEffectiveStatus(sec);
+    const fixed = currentFlow.source === 'frozen';
+    const stateParts = [fixed ? 'Estado de sección no disponible para esta edición.' : 'Estado: ' + (STATUS_LABELS[effStatus] || effStatus)];
+    if (stInfo && stInfo.priority) stateParts.push('Prioridad: ' + (PRIORITY_LABELS[stInfo.priority] || stInfo.priority));
+    if (sec.dueDate) stateParts.push('Fecha límite: ' + sec.dueDate);
+    if (stInfo && stInfo.leaderName) stateParts.push('Líder: ' + stInfo.leaderName);
+    if (stInfo && stInfo.supportNames && stInfo.supportNames.length) {
+      stateParts.push('Apoyo: ' + stInfo.supportNames.join(', '));
+    }
+    if (stInfo && stInfo.matrixAreaId) stateParts.push('Área: ' + stInfo.matrixAreaId);
+    if (stInfo && stInfo.matrixAspectIds && stInfo.matrixAspectIds.length) {
+      stateParts.push('Aspectos: ' + stInfo.matrixAspectIds.join(', '));
+    }
+    if (!fixed && sec.responsibility?.names.length) {
+      const label = sec.responsibility.inherited ? 'Responsables heredados: ' : 'Responsables: ';
+      stateParts.push(label + sec.responsibility.names.join(', '));
+    } else if (!fixed && sec.assignees?.length) {
+      stateParts.push('Responsables: ' + sec.assignees.map(a => actorLabel(a.fullName, a.email)).join(', '));
+    }
+    const assignStateEl = $('assignment-state');
+    assignStateEl.replaceChildren(el('span', stateParts.join(' · ')));
+    if (effStatus) {
+      assignStateEl.appendChild(document.createTextNode(' '));
+      assignStateEl.appendChild(createStatusHelpButton(effStatus));
+    }
+
+  }
+
+  function renderSelectedSectionEditor(sec, effStatus) {
     $('guide').hidden = !sec.guidance;
     $('guidance').textContent = sec.guidance || '';
 
@@ -3839,11 +3851,31 @@
       canRetry: () => !$('content').readOnly && $('content').value === text,
       onSuccess: async (receipt, sameContext) => {
         if (sameContext && editorBase === submittedBase) {
+          const matched = receipt?.reportId === command.reportId && receipt.editionId === command.editionId &&
+            receipt.sectionId === command.sectionId;
+          const saved = receipt?.savedSection;
+          if (reportBundleSupported && matched && typeof saved?.content === 'string' &&
+              ['pendiente', 'en_elaboracion', 'requiere_ajustes'].includes(saved.status) &&
+              currentFlow.revision === command.expectedRevision && sec.revision === command.revision &&
+              receipt.revision === command.expectedRevision + 1 && receipt.sectionRevision === command.revision + 1) {
+            const field = $('content');
+            if (field.value === text) field.value = saved.content;
+            baselineContent = saved.content;
+            editorBase = makeEditorBase(receipt.revision, receipt.sectionRevision, saved.content);
+            currentFlow.revision = receipt.revision;
+            currentReport.capabilities.revision = receipt.revision;
+            sec.revision = receipt.sectionRevision;
+            sec.content = saved.content;
+            sec.reviewStatus = saved.status;
+            renderSectionList();
+            renderSelectedSectionStatus(sec);
+            updateDirtyBanner();
+            return;
+          }
           baselineContent = text;
           // El texto tecleado durante el guardado se apoya en el acuse exacto,
           // no en la revisión anterior que todavía muestra el informe.
-          editorBase = receipt?.reportId === command.reportId && receipt.editionId === command.editionId &&
-            receipt.sectionId === command.sectionId
+          editorBase = matched
             ? makeEditorBase(receipt.revision, receipt.sectionRevision, text)
             : null;
           if (reportBundleSupported && editorBase &&

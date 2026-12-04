@@ -92,7 +92,7 @@ test('Mi espacio muestra el inicio sin renderizar Administración ni la matriz',
   assert.equal(requests.length, 2);
 });
 
-test('abrir el informe activo carga estado, contenido y evidencias con una llamada', async () => {
+test('cada informe se carga en una sola llamada al seleccionarlo', async () => {
   const calls = [];
   const flow = { editionId: 'e', source: 'live', active: true };
   const report = { report: { id: 'r' }, editionId: 'e', source: 'live', sections: [{ id: 'a' }] };
@@ -102,17 +102,89 @@ test('abrir el informe activo carga estado, contenido y evidencias con una llama
     currentReportId: 'r', currentEditionId: '', currentSectionId: 'a', loadReportGen: 0, workspaceLoadGen: 1,
     reportBundleSupported: true, reportWriteRechecks: new Map(),
     setStatus() {}, reportEditionKey: () => 'r:e', isDirty: () => false,
-    rpc: async action => { calls.push(action); return { flow, report, evidence }; },
+    rpc: async (action, payload) => {
+      calls.push([action, payload.reportId]);
+      return { flow, report: payload.reportId === 'r' ? report : { ...report, report: { id: 'r2' } }, evidence };
+    },
+    clearReportView() {},
     renderReportView() {},
   };
   const start = client.indexOf('  async function loadReport(');
   const end = client.indexOf('  function statusInfoForSection(', start);
   vm.runInNewContext(client.slice(start, end), context);
   assert.equal(await context.loadReport('r', '', { silent: true, keepSection: true, throwOnError: true }), true);
-  assert.deepEqual(calls, ['reportBundle']);
+  assert.deepEqual(calls, [['reportBundle', 'r']]);
   assert.equal(context.currentFlow, flow);
   assert.equal(context.currentReport, report);
   assert.equal(context.currentEvidence, evidence);
+  assert.equal(await context.loadReport('r2', '', { silent: true, throwOnError: true }), true);
+  assert.deepEqual(calls, [['reportBundle', 'r'], ['reportBundle', 'r2']]);
+  assert.equal(context.currentReport.report.id, 'r2');
+});
+
+test('guardar usa la sección confirmada y conserva lo escrito durante la espera', async () => {
+  const field = { value: 'Texto enviado' };
+  const section = { id: 's', revision: 2, content: 'Anterior', reviewStatus: 'pendiente' };
+  const flow = { editionId: 'e', revision: 4, source: 'live' };
+  const report = { report: { programId: 'p' }, capabilities: { revision: 4 }, sections: [section] };
+  const calls = [];
+  let action;
+  let save;
+  const context = {
+    $: id => id === 'content' ? field : { addEventListener: (_name, handler) => { save = handler; } },
+    currentReport: report, currentFlow: flow, currentSectionId: 's', currentReportId: 'r', currentEditionId: '',
+    editorBase: {}, baselineContent: 'Anterior', reportBundleSupported: true,
+    editorCanEdit: true, editorContextKey: () => 'editor', reportRevalidationPending: () => false,
+    isSavingCurrentSection: () => false, sendingForReview: new Set(), liveSectionReviewKey: () => 'scope',
+    runAction: value => { action = value; },
+    makeEditorBase: (w, s, content) => ({ workflowRevision: w, sectionRevision: s, content }),
+    renderSectionList: () => calls.push('index'),
+    renderSelectedSectionStatus: () => calls.push('status'),
+    updateDirtyBanner() {},
+    loadReport: async () => calls.push('reload'),
+    activeTab: 'reports',
+  };
+  const start = client.indexOf("  $('content-form').addEventListener('submit'");
+  const end = client.indexOf("  $('btn-send-review').addEventListener", start);
+  vm.runInNewContext(client.slice(start, end), context);
+  save({ preventDefault() {} });
+  field.value = 'Borrador más reciente';
+  await action.onSuccess({
+    reportId: 'r', editionId: 'e', sectionId: 's', revision: 5, sectionRevision: 3,
+    savedSection: { content: 'Texto confirmado', status: 'en_elaboracion' },
+  }, true);
+  assert.equal(field.value, 'Borrador más reciente');
+  assert.equal(context.baselineContent, 'Texto confirmado');
+  assert.equal(section.content, 'Texto confirmado');
+  assert.equal(section.reviewStatus, 'en_elaboracion');
+  assert.equal(flow.revision, 5);
+  assert.equal(report.capabilities.revision, 5);
+  assert.deepEqual(calls, ['index', 'status']);
+
+  save({ preventDefault() {} });
+  await action.onSuccess({ reportId: 'r', editionId: 'e', sectionId: 's', revision: 6, sectionRevision: 4 }, true);
+  assert.equal(calls.at(-1), 'reload');
+});
+
+test('el servidor solo devuelve el texto filtrado de la revisión confirmada', () => {
+  const section = { id: 's', revision: 3, content: 'Texto con identificador privado' };
+  const entry = {
+    workflow: { revision: 5, sectionStatuses: new Map([['s', { status: 'requiere_ajustes' }]]) },
+    sections: new Map([['s', section]]),
+  };
+  const receipt = { reportId: 'r', editionId: 'e', sectionId: 's', revision: 5, sectionRevision: 3 };
+  const context = {
+    siacGmailText_: () => value => value.replace('identificador privado', '[omitido]'),
+  };
+  vm.runInNewContext(domain, context);
+  const project = () => context.siac43SavedSection_(entry, receipt, {});
+  assert.equal(project().content, 'Texto con [omitido]');
+  assert.equal(project().status, 'requiere_ajustes');
+  section.revision++;
+  assert.equal(project(), null);
+  entry.workflow.revision++;
+  section.revision--;
+  assert.equal(project(), null);
 });
 
 test('el acuse de invitación actualiza el directorio sin recargar Mi espacio', () => {

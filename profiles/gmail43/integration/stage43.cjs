@@ -2544,7 +2544,12 @@ const SIAC_GMAIL_REGISTRY_LANES_ = Object.freeze({
       if (runtime.mail?.enabled?.() && typeof siac43CollectMutationMail_ === 'function') {
         postMailNotices = siac43CollectMutationMail_(request.state, request.registry, action, payload, receipt, request.principal, runtime.config);
       }
-      return siacWorkspaceProjectKeys_(receipt, [...SIAC_WORKSPACE_RECEIPT_KEYS_, 'sectionId', 'sectionRevision']);
+      const dto = siacWorkspaceProjectKeys_(receipt, [...SIAC_WORKSPACE_RECEIPT_KEYS_, 'sectionId', 'sectionRevision']);
+      if (action === 'saveContent') {
+        const savedSection = siac43SavedSection_(request.access.entry, receipt, runtime.config);
+        if (savedSection) dto.savedSection = savedSection;
+      }
+      return dto;
     }`],
       ['siac43-mutation-mail-return', `    return siacWorkspaceProjectKeys_(result, ['added', 'existing']);
   });
