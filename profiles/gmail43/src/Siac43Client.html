@@ -244,6 +244,7 @@
   let planningReports = { programs: [], reports: [] };
   let modelData = null;
   let programGovernance = null;
+  let administrationPending = false;
   let adminAudit = [];
   let workspaceLoadGen = 0;
   let reportBundleSupported = false;
@@ -791,6 +792,7 @@
     backgroundRefresh = null;
     workspaceRenderPending = false;
     programGovernance = null;
+    administrationPending = false;
     adminAudit = [];
     workspaceLoadGen++;
     matrixRenderPending = false;
@@ -1375,6 +1377,23 @@
   }
 
   function renderPendingWorkspaceTab() {
+    if (administrationPending && (activeTab === 'admin' || activeTab === 'matrix')) {
+      runAction({
+        key: 'load-administration', kind: 'read', pendingMessage: 'Cargando datos del módulo…',
+        execute: async () => {
+          const workspace = wsData;
+          const data = await rpc('siac43MyWorkspace', { scope: 'administration' });
+          if (workspace !== wsData || !session) throw OBSOLETE_WORKSPACE;
+          applyAdministrationBundle(data);
+          administrationPending = false;
+          $('tab-admin').inert = false;
+          $('tab-matrix').inert = false;
+          renderPendingWorkspaceTab();
+        },
+        successMessage: '', silentToast: true,
+      });
+      return;
+    }
     if (activeTab === 'workspace' && workspaceRenderPending) {
       renderWorkspaceTab();
       workspaceRenderPending = false;
@@ -1414,7 +1433,7 @@
     renderPendingWorkspaceTab();
     if (changedTab) renderSeparatedDraft();
     if (changedTab && (tabName === 'workspace' || tabName === 'reports')) refreshReviewQueue();
-    if (changedTab && tabName === 'admin' && !modelData && wsData?.profile?.capabilities?.model) {
+    if (changedTab && tabName === 'admin' && !administrationPending && !modelData && wsData?.profile?.capabilities?.model) {
       runAction({
         key: 'load-admin-model', kind: 'read', execute: () => refreshAdminModel(),
         successMessage: '', silentToast: true,
@@ -1460,11 +1479,27 @@
     }
   }
 
+  function applyAdministrationBundle(bundle, governance = bundle.programGovernance) {
+    const users = bundle.users || {};
+    adminUsers = users.principals || [];
+    adminUsersMeta = {
+      isOwnerAdmin: Boolean(users.isOwnerAdmin),
+      ownerAdminId: users.ownerAdminId || null,
+      ownershipTransfer: users.ownershipTransfer || null,
+    };
+    planningReports = bundle.planningReports || { programs: [], reports: [] };
+    modelData = bundle.model || null;
+    programGovernance = governance || null;
+  }
+
   async function loadWorkspaceGeneration(gen) {
     delete document.body.dataset.siacReady;
     setStatus('Cargando espacio de trabajo…', false);
     setStatus('', true);
-    const ws = (await rpc('siac43MyWorkspace', { includeBundle: true, includeModel: activeTab === 'admin' })) || {};
+    const includeAdministration = activeTab === 'admin' || activeTab === 'matrix';
+    const ws = (await rpc('siac43MyWorkspace', {
+      includeBundle: true, includeAdministration, includeModel: activeTab === 'admin',
+    })) || {};
     if (gen !== workspaceLoadGen || !session) return;
     const bundle = ws.bundle || {};
     reportBundleSupported = bundle.reportBundle === true;
@@ -1492,24 +1527,10 @@
       switchTab('workspace');
     }
 
-    if (p.isAdmin) {
-      const usersRes = bundle.users || {};
-      adminUsers = usersRes.principals || [];
-      adminUsersMeta = {
-        isOwnerAdmin: Boolean(usersRes.isOwnerAdmin),
-        ownerAdminId: usersRes.ownerAdminId || null,
-        ownershipTransfer: usersRes.ownershipTransfer || null,
-      };
-      planningReports = bundle.planningReports || { programs: [], reports: [] };
-      modelData = bundle.model || null;
-      programGovernance = bundle.programGovernance || ws.programGovernance || null;
-    } else {
-      adminUsers = [];
-      adminUsersMeta = { isOwnerAdmin: false, ownerAdminId: null, ownershipTransfer: null };
-      modelData = null;
-      programGovernance = null;
-      planningReports = { programs: [], reports: [] };
-    }
+    administrationPending = Boolean(reportBundleSupported && p.isAdmin && !includeAdministration);
+    $('tab-admin').inert = administrationPending;
+    $('tab-matrix').inert = administrationPending;
+    applyAdministrationBundle(p.isAdmin ? bundle : {}, p.isAdmin ? (bundle.programGovernance || ws.programGovernance) : null);
 
     renderReportsFilters();
     let reportReadError;

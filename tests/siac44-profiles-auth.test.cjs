@@ -438,6 +438,12 @@ test('4.4 Perfiles acumulativos: Consultor, Autor (lectura y edición según sus
     grants: [{ role: 'gestor_planeacion' }],
   }, gestorRevToken).ok, true);
   assert.equal(h.rpcOk('siac43MyWorkspace', { includeBundle: true }, gestorRevToken).profile.isAdmin, true);
+  const light = h.rpcOk('siac43MyWorkspace', { includeBundle: true, includeAdministration: false }, gestorRevToken);
+  assert.equal(light.bundle.reportBundle, true);
+  assert.equal(light.bundle.users, undefined);
+  assert.equal(light.bundle.programGovernance, undefined);
+  assert.equal(h.rpc('siac43MyWorkspace', { scope: 'administration' }, consToken).ok, false);
+  assert.ok(h.rpcOk('siac43MyWorkspace', { scope: 'administration' }, gestorRevToken).users.principals.length);
 
   // Activar rIng usando gestor de asignación como coordinador y gestor de revisión como revisor elegible
   const workflowBeforeActivation = h.rpcOk('workflowGet', { reportId: rIng.id }, gestorAssignToken);

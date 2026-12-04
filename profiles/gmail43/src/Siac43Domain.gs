@@ -2267,17 +2267,19 @@ function siac43NotifyMarkAllRpc_(runtime, payload, token) {
 }
 
 function siac43MyWorkspaceRpc_(runtime, payload, token) {
-  if (!siacObject_(payload) || !siacHasOnlyFields_(payload, ['includeBundle', 'includeModel', 'reportId', 'scope'])) siacInput_('la solicitud');
+  if (!siacObject_(payload) || !siacHasOnlyFields_(payload, ['includeBundle', 'includeModel', 'includeAdministration', 'reportId', 'scope'])) siacInput_('la solicitud');
   if (siacOwn_(payload, 'includeBundle') && payload.includeBundle !== undefined && typeof payload.includeBundle !== 'boolean') {
     siacInput_('la solicitud');
   }
   const includeBundle = payload.includeBundle === true;
   if (payload.includeModel !== undefined && typeof payload.includeModel !== 'boolean') siacInput_('la solicitud');
-  const includeModel = payload.includeModel !== false;
+  if (payload.includeAdministration !== undefined && typeof payload.includeAdministration !== 'boolean') siacInput_('la solicitud');
+  const includeAdministration = payload.includeAdministration !== false;
+  const includeModel = includeAdministration && payload.includeModel !== false;
   const reportId = payload.reportId === undefined ? null : siacLabel_(payload.reportId, 'el informe');
   const scope = payload.scope;
   if (scope === 'revision' ? !reportId : scope !== undefined &&
-      (reportId || !['reports', 'programs', 'review'].includes(scope))) siacInput_('la vista solicitada');
+      (reportId || !['reports', 'programs', 'review', 'administration'].includes(scope))) siacInput_('la vista solicitada');
   const workspaceResult = runtime.journalTransaction((events, _append, store) => {
     const rawRegistry = runtime.registry.state(store);
     const checkSession = () => siacGmailSession_(runtime, token, store, rawRegistry);
@@ -2303,6 +2305,21 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
     const canUsersGlobal = siac44HasCap_(principal, 'users');
     const canProgramsGlobal = siac44HasCap_(principal, 'programs');
     if (scope === 'programs' && (!isAdmin || (!canProgramsGlobal && !canUsersGlobal))) siacNotFound_();
+    if (scope === 'administration' && !isAdmin) siacNotFound_();
+    const administration = programGovernance => ({
+      ...(canUsersGlobal ? { users: siac43UsersListDto_(rawRegistry, rawPrincipal, text, '') } : {}),
+      ...(canReportsGlobal || canAssignGlobal || canUsersGlobal
+        ? { planningReports: siac42PlanningReports_(state, text, siac43ReportOrigins_(events)) } : {}),
+      ...(canModelGlobal && includeModel ? { model: siac43ModelGetDto_(state, rawRegistry, text) } : {}),
+      ...(programGovernance ? { programGovernance } : {}),
+    });
+    if (scope === 'administration') {
+      const governance = canProgramsGlobal || canUsersGlobal
+        ? siac43ProgramGovernanceDto_(state, rawRegistry, rawPrincipal, text) : null;
+      const result = administration(governance);
+      checkSession();
+      return result;
+    }
     const canCreateAnyReport = canReportsGlobal ||
       [...state.programs.values()].some(prog => prog.archived !== true && siacGmailGrant_(principal, 'coordination', prog.id)) ||
       (principal.grants ?? []).some(g => g?.role === 'coordination');
@@ -2459,14 +2476,16 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
 
       for (const section of entry.sections.values()) {
         const effStatus = siac43EffectiveStatus_(entry, section);
-        const statusRec = wf?.sectionStatuses?.get(section.id);
-        const evidenceCount = evidenceCounts.get(section.id) ?? 0;
-        const matrixMeta = wf?.matrixAssignments?.get(section.id);
         const isAssignedAuthor = Boolean(wf && siac42HierarchyAuthor_(entry, principal, section.id));
         const isSectionReader = Boolean(!fullReportAccess && (
           siacGmailGrant_(principal, 'consultor', progId, repId, section.id) ||
           (siacGmailApproved_(edition) && siacGmailGrant_(principal, 'reader', progId, repId, section.id))
         ));
+        const mayReviewSection = editableReport && canReviewReport && effStatus === 'en_revision';
+        if (!fullReportAccess && !isAssignedAuthor && !isSectionReader && !mayReviewSection) continue;
+        const statusRec = wf?.sectionStatuses?.get(section.id);
+        const evidenceCount = evidenceCounts.get(section.id) ?? 0;
+        const matrixMeta = wf?.matrixAssignments?.get(section.id);
         const daysRemaining = section.dueDate ? siac43DiffCalendarDays_(todayBogota, section.dueDate) : null;
         const dueState = siac43DueState_(daysRemaining, effStatus);
         const priority = matrixMeta?.priority ?? section.priority ?? 'media';
@@ -2627,7 +2646,7 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
           });
         }
 
-        if (editableReport && canReviewReport && effStatus === 'en_revision') {
+        if (mayReviewSection) {
           const authors = siac43SectionAuthors_(entry, section.id);
           const isOwn = authors.has(principal.journalActorKey) ||
             siac42HierarchyAssigned_(entry, principal.journalActorKey, section.id);
@@ -2837,7 +2856,7 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
     }
     institutionalPrograms.sort((a, b) => a.name.localeCompare(b.name, 'es'));
 
-    const programGovernance = (isAdmin && (canProgramsGlobal || canUsersGlobal))
+    const programGovernance = (isAdmin && includeAdministration && (canProgramsGlobal || canUsersGlobal))
       ? siac43ProgramGovernanceDto_(state, rawRegistry, rawPrincipal, text)
       : null;
 
@@ -2846,12 +2865,7 @@ function siac43MyWorkspaceRpc_(runtime, payload, token) {
       bundle = {
         reportBundle: true,
         list: siacGmailList_(state, principal, runtime.config),
-        ...(isAdmin ? {
-          ...(canUsersGlobal ? { users: siac43UsersListDto_(rawRegistry, rawPrincipal, text, '') } : {}),
-          ...(canReportsGlobal || canAssignGlobal || canUsersGlobal ? { planningReports: siac42PlanningReports_(state, text, siac43ReportOrigins_(events)) } : {}),
-          ...(canModelGlobal && includeModel ? { model: siac43ModelGetDto_(state, rawRegistry, text) } : {}),
-          ...(programGovernance ? { programGovernance } : {}),
-        } : {}),
+        ...(isAdmin && includeAdministration ? administration(programGovernance) : {}),
       };
     }
 
