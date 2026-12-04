@@ -89,7 +89,8 @@ function siacGmailScopes_(scope, p, registry, config) {
     ...(canAssign || writable.length || evidenceWritable.length || transitions.length ? { revision: wf.revision } : {}) };
 }
 
-function siacGmailWorkflowDto_(scope, principal, registry, config) {
+function siacGmailWorkflowDto_(scope, principal, registry, config,
+  capabilities = siacGmailScopes_(scope, principal, registry, config)) {
   const { entry } = scope;
   const { workflow } = entry;
   const coord = scope.fullRole === 'coordination';
@@ -112,7 +113,6 @@ function siacGmailWorkflowDto_(scope, principal, registry, config) {
     editions.push({ editionId: edition.editionId, state: edition.state, submittedAt: edition.submittedAt, decisions,
       canExport: coord && config.docsExport === true });
   }
-  const capabilities = siacGmailScopes_(scope, principal, registry, config);
   return { active: Boolean(workflow), reportId: entry.report.id, ...siacGmailViewRef_(scope),
     ...capabilities, canActivate: reviewerCandidates.length > 0, reviewerCandidates, editions,
     ...(designated ? { reviewer: siacGmailPersonDto_(designated) } : {}) };
@@ -147,7 +147,7 @@ function siacGmailMaterialReferenceDto_(reference, text) {
   return { title: text(reference.title), ...(uri !== undefined && uri === reference.url ? { url: uri } : {}) };
 }
 
-function siacGmailReportViewDto_(scope, principal, registry, config) {
+function siacGmailReportViewDto_(scope, principal, registry, config, bundle = {}) {
   const { source, sectionIds, frozen, entry } = scope;
   const text = siacGmailText_(config);
   const layout = frozen ? source.documentLayout :
@@ -170,7 +170,7 @@ function siacGmailReportViewDto_(scope, principal, registry, config) {
     permitted.set(id, tables);
   }
   const annexesAt = new Map();
-  for (const annex of siacGmailEvidenceDtos_(scope, text)) {
+  for (const annex of bundle.evidence ?? siacGmailEvidenceDtos_(scope, text)) {
     const { sectionIds: bindings, ...annexDto } = annex;
     for (const id of bindings) {
       if (!annexesAt.has(id)) annexesAt.set(id, []);
@@ -178,7 +178,7 @@ function siacGmailReportViewDto_(scope, principal, registry, config) {
         { canDownload: scope.binarySectionIds.has(id) } : {}) });
     }
   }
-  const capabilities = siacGmailScopes_(scope, principal, registry, config);
+  const capabilities = bundle.capabilities ?? siacGmailScopes_(scope, principal, registry, config);
   const writers = new Set(capabilities.writableSectionIds);
   const placements = [...source.sections.values()].filter(section => sectionIds.has(section.id));
   const sections = placements.map(section => {
