@@ -1389,6 +1389,16 @@ function siac43EffectiveStatus_(entry, section) {
   return section.content && section.content.trim() ? 'en_elaboracion' : 'pendiente';
 }
 
+function siac43SavedSection_(entry, receipt, config) {
+  if (entry.workflow.revision !== receipt.revision) return null;
+  const section = entry.sections.get(receipt.sectionId);
+  if (!section || section.revision !== receipt.sectionRevision) return null;
+  return {
+    content: siacGmailText_(config)(section.content),
+    status: siac43EffectiveStatus_(entry, section),
+  };
+}
+
 function siac43BuildPathLabel_(taxonomy, entry, sectionId, text) {
   const report = entry.report;
   const prog = taxonomy.programs.find(p => p.id === report.programId);
